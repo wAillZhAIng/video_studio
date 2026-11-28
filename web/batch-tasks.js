@@ -59,7 +59,7 @@
     }
     const byId = new Map(selectedMedia.map(asset => [asset.id, asset]));
     const lead = selectedMedia[0];
-    const canvas = completeMix ? plan.outputCanvas : canvasFor(lead);
+    const canvas = completeMix ? plan.outputCanvas : (plan.outputCanvas || canvasFor(lead));
     if (!canvas || ![canvas.width, canvas.height].every(n => Number.isInteger(n) && n >= 64 && n <= 7680 && n % 2 === 0)) {
       throw new Error('未收到有效的成片画幅，已停止导出');
     }
@@ -113,6 +113,9 @@
     const payload = {clips, tracks,
       width: canvas.width, height: canvas.height, frameRate: frameRateFor(lead), textClips,
       outputName: folder.name.trim()};
+    if (!completeMix && plan.musicId && /^[0-9a-f]{32}$/.test(plan.musicId)) {
+      payload.music = {id: plan.musicId, volume: 0.17};
+    }
     if (completeMix) {
       const {narrationId, narrationDuration, musicId} = plan.audioMix || {};
       const validAssetId = id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) &&

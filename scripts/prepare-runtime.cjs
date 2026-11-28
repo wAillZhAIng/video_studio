@@ -6,7 +6,16 @@ const root = path.join(__dirname, '..');
 const runtime = path.join(root, 'build', 'runtime');
 fs.mkdirSync(runtime, {recursive: true});
 const python = process.env.VIDEOSTUDIO_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const result = spawnSync(python, ['-m', 'PyInstaller', '--noconfirm', '--onefile', '--name', 'VideoFusionBackend', '--distpath', runtime, '--workpath', path.join(root, 'build', 'pyinstaller'), '--specpath', path.join(root, 'build'), path.join(root, 'server', 'main.py')], {stdio: 'inherit', cwd: root});
+const result = spawnSync(python, [
+  '-m', 'PyInstaller', '--noconfirm', '--onefile', '--name', 'VideoFusionBackend',
+  '--hidden-import', 'edge_tts',
+  '--hidden-import', 'aiohttp',
+  '--collect-data', 'certifi',
+  '--distpath', runtime,
+  '--workpath', path.join(root, 'build', 'pyinstaller'),
+  '--specpath', path.join(root, 'build'),
+  path.join(root, 'server', 'main.py'),
+], {stdio: 'inherit', cwd: root});
 if (result.error || result.status !== 0) {
   console.error('构建后端失败。请先用 Python 安装 PyInstaller。', result.error || '');
   process.exit(result.status || 1);

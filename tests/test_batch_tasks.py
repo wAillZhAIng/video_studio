@@ -185,7 +185,8 @@ class BatchTaskFolderTests(unittest.TestCase):
 
         with patch.object(main, 'get_item', side_effect=lambda media_id: items[media_id]), \
                 patch.object(main, 'extract_ai_sample', return_value=b'jpeg') as sample, \
-                patch.object(main.urllib.request, 'urlopen', side_effect=fake_urlopen):
+                patch.object(main.urllib.request, 'build_opener') as make_opener:
+            make_opener.return_value.open.side_effect = fake_urlopen
             result = main.ai_plan({
                 'base_url': 'https://ai.example/v1', 'model': 'vision-editor',
                 'api_key': 'test-key', 'prompt': '模仿参考视频的快节奏剪辑',

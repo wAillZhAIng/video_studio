@@ -33,11 +33,18 @@ test('AI settings survive a new store instance and never write plaintext to disk
   const first = createAiSettingsStore(directory, storage);
   assert.deepEqual(await first.load(), {status: 'empty'});
   const secret = 'fake-secret-settings-persistence-test';
+  const feishuSecret = 'feishu-app-secret-persistence-test';
   assert.deepEqual(await first.save({base_url: 'https://provider.test', model: 'test-model',
-    api_key: secret, audio_api_key: secret + '-audio', tts_api_key: secret + '-tts'}), {status: 'ok'});
+    api_key: secret, audio_api_key: secret + '-audio', tts_api_key: secret + '-tts',
+    execution_mode: 'local_agent', script_agent: 'antigravity', local_tts_mode: 'edge_tts',
+    script_prompt_template: '自定义脚本提示词模板',
+    feishu_app_id: 'cli_test_123', feishu_app_secret: feishuSecret,
+    feishu_table_url: 'https://example.feishu.cn/wiki/abc?table=tbl1'}), {status: 'ok'});
   const names = await readdir(directory);
   assert.deepEqual(names, ['ai-settings.v1.enc']);
-  assert.ok(!(await readFile(path.join(directory, names[0]))).includes(secret));
+  const rawDisk = await readFile(path.join(directory, names[0]));
+  assert.ok(!rawDisk.includes(secret));
+  assert.ok(!rawDisk.includes(feishuSecret));
   const next = createAiSettingsStore(directory, storage);
   const loaded = await next.load();
   assert.equal(loaded.status, 'ok');
@@ -46,6 +53,11 @@ test('AI settings survive a new store instance and never write plaintext to disk
   assert.equal(loaded.settings.api_key, secret);
   assert.equal(loaded.settings.audio_api_key, secret + '-audio');
   assert.equal(loaded.settings.tts_api_key, secret + '-tts');
+  assert.equal(loaded.settings.execution_mode, 'local_agent');
+  assert.equal(loaded.settings.script_agent, 'antigravity');
+  assert.equal(loaded.settings.script_prompt_template, '自定义脚本提示词模板');
+  assert.equal(loaded.settings.feishu_app_id, 'cli_test_123');
+  assert.equal(loaded.settings.feishu_app_secret, feishuSecret);
   assert.deepEqual(await next.save({api_key: ''}), {status: 'ok'});
   assert.equal((await first.load()).settings.api_key, '');
   await writeFile(path.join(directory, names[0]), 'corrupt data');

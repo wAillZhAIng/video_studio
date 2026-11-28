@@ -22,11 +22,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 if __package__:
-    from . import ai_audio, complete_mix, revisions
+    from . import ai_audio, ai_transport, complete_mix, feishu_sync, revisions, script_agent
 else:
     import ai_audio
+    import ai_transport
     import complete_mix
+    import feishu_sync
     import revisions
+    import script_agent
 
 DATA = Path(os.environ.get('VIDEOSTUDIO_DATA_DIR', Path.home() / '.videofusion-studio')).expanduser().resolve()
 MEDIA = DATA / 'media'
@@ -48,10 +51,16 @@ IMAGE_MIME_TYPES = {'png': 'image/png', 'mjpeg': 'image/jpeg', 'webp': 'image/we
     'pbm': 'image/x-portable-bitmap', 'pam': 'image/x-portable-arbitrarymap', 'qoi': 'image/qoi'}
 media = {}
 jobs = {}
+sync_jobs = {}
 active_plans = 0
 task_folders = []
 lock = threading.RLock()
 WEB = None
+FEISHU_FOLDER_KEYS = (
+    'feishu_record_id', 'feishu_app_token', 'feishu_table_id',
+    'feishu_field_is_edited', 'feishu_created_time', 'feishu_edited',
+    'feishu_script_agent',
+)
 
 class RequestError(Exception):
     pass
@@ -1017,6 +1026,460 @@ def mix_revision(job_id, instruction, folder_id=None):
     return parent, instruction.strip()
 
 
+def _ai_plan_local_agent(*, body, clips, prompt, full_mix, reference_video_id, reference,
+                         revision_context, revision_instruction):
+    """Plan a complete mix using local Codex or Antigravity CLI (zero cloud LLM API required)."""
+    selected_agent = str(body.get('script_agent') or 'codex').strip().lower()
+    codex_path = str(body.get('codex_path') or '')
+    antigravity_path = str(body.get('antigravity_path') or '')
+    agent_model = str(body.get('agent_model') or '')
+    local_tts_mode = str(body.get('local_tts_mode') or 'edge_tts').strip().lower()
+    if local_tts_mode not in ('edge_tts', 'cloud_tts', 'none'):
+        local_tts_mode = 'edge_tts'
+    include_audio_script = full_mix and local_tts_mode != 'none'
+
+    canvas = None
+    if full_mix:
+        try:
+            canvas = complete_mix.output_canvas(prompt,
+                reference=batch_display_geometry(reference) if reference else None,
+                source=None if reference else batch_display_geometry(get_item(clips[0]['id'])))
+            if revision_context:
+                changed = complete_mix.output_canvas(revision_instruction)
+                canvas = (changed if changed['canvasSource'] == 'prompt' else
+                    revision_context['plan']['canvas'])
+        except complete_mix.MixError as error:
+            raise RequestError(str(error)) from error
+
+    original_prompt = prompt
+    if revision_instruction:
+        prior_feedback = revision_context.get('feedback', [])
+        prompt = original_prompt + '\n此前修改要求：\n' + '\n'.join(prior_feedback) + '\n本次修改要求：\n' + revision_instruction
+
+    candidates = []
+    for index, c in enumerate(clips):
+        item = get_item(c['id'])
+        candidates.append({'candidate_index': index, 'id': c['id'], 'start': c['start'],
+            'end': c['end'], 'speed': c['speed'], 'name': item['name'],
+            'duration': item['duration']})
+    reference_context = None
+    if reference:
+        reference_context = {'id': reference_video_id, 'name': reference['name'],
+            'duration': reference['duration'], 'width': reference.get('width'),
+            'height': reference.get('height'), 'fps_num': reference.get('fps_num'),
+            'fps_den': reference.get('fps_den')}
+
+    styles = ', '.join(ai_audio.MUSIC_STYLES)
+    if include_audio_script:
+        system = (
+            '你是完整混剪规划助手。只用给出的候选素材切片，参考视频只能用于风格分析，不得剪入成片。'
+            '严格返回符合 plan_schema.json 的 JSON：{"explanation":"简要中文说明","clips":[{"candidate_index":0,"id":"源素材编号",'
+            '"start":0,"end":4,"speed":1}],"audio_script":{"requested_speech_locale":null,'
+            '"requested_subtitle_locale":null,"requested_music_style":null,"speech_locale":"en-US",'
+            '"subtitle_locale":"en-US","music_style":"pop","voice_style":"温暖平稳",'
+            '"cues":[{"speech":"A short original sentence.","subtitle":"A short original sentence."}]}}。'
+            '用户的文字混剪要求优先：仅当 prompt 明确指定语言或配乐时，分别将 requested_speech_locale、'
+            'requested_subtitle_locale、requested_music_style 填为指定值，其余填 null。'
+            '语言用 BCP 47 代码，例如美式英语 en-US、中文 zh-CN、日语 ja-JP。'
+            f'曲风只允许支持的类别：{styles}。'
+            '旁白原创，贴合原始素材画面。字幕是每句旁白对应的原文或译文，禁止汉字（包括中文汉字、日语汉字；'
+            '日语请用假名，中文旁白字幕请用拼音或英文翻译）。'
+            '每句尽量短，语音总长必须放进画面时长；例如 2 秒最多写 2 至 3 个英文单词或 5 至 7 个中文字。'
+            '只返回 1 至 16 个分句。候选区间不得越界。'
+            '按 output_canvas 选择适合该画幅的素材。选取的画面总时长必须在 0.5 到 300 秒之间。不要输出 Markdown。'
+        )
+    else:
+        system = (
+            '你是视频剪辑规划助手。只用给出的候选素材切片，参考视频只能用于风格和节奏分析，不得剪入成片。'
+            '严格返回符合 plan_schema.json 的 JSON：{"explanation":"简要中文说明","music_style":"pop",'
+            '"clips":[{"candidate_index":0,"id":"源素材编号","start":0,"end":4,"speed":1}],'
+            '"text_clips":[{"text":"画面标题","start":0,"end":2}]}。'
+            f'music_style 可为 null 或支持曲风之一：{styles}。'
+            '候选区间不得越界，选取的画面总时长必须在 0.5 到 300 秒之间。不要输出 Markdown。'
+        )
+    plan_input = {'prompt': prompt, 'candidates': candidates, 'reference_video': reference_context}
+    if revision_context:
+        system += (' 这是一条已有成片的修改。revision.instruction 是最新用户要求，优先于原始要求；'
+            '参考 previous_mix 的镜头顺序、字幕和声音信息，尽可能保留没有要求改动的部分。')
+        plan_input['revision'] = {'instruction': revision_instruction,
+            'previous_mix': revision_context['plan']}
+    if full_mix:
+        plan_input.update(explicit_overrides=complete_mix.prompt_overrides(prompt), output_canvas=canvas)
+
+    try:
+        plan = script_agent.plan_mix_with_agent(
+            agent=selected_agent,
+            system_prompt=system,
+            plan_input=plan_input,
+            clips=clips,
+            media_lookup=get_item,
+            media_dir=MEDIA,
+            reference_video_id=reference_video_id,
+            reference=reference,
+            ffmpeg=FFMPEG,
+            full_mix=full_mix,
+            codex_path=codex_path,
+            antigravity_path=antigravity_path,
+            agent_model=agent_model,
+            include_audio_script=include_audio_script,
+            cache_root=DATA,
+        )
+    except script_agent.AgentError as error:
+        raise RequestError(str(error)) from error
+
+    raw_planned = plan.get('clips')
+    if not isinstance(raw_planned, list):
+        raise RequestError('本地 Agent 返回的剪辑方案缺少有效片段。')
+    planned = validate_clips(raw_planned)
+    for p in planned:
+        if not any(p['id'] == c['id'] and p['start'] >= c['start'] - 0.001 and p['end'] <= c['end'] + 0.001 for c in clips):
+            raise RequestError('本地 Agent 生成了候选范围之外的片段，请重试。')
+    planned = associate_ai_plan_candidates(raw_planned, planned, clips)
+    timeline_duration = sum((clip['end'] - clip['start']) / clip['speed'] for clip in planned)
+    explanation = str(plan.get('explanation', f'已使用本地 Agent ({selected_agent}) 生成剪辑方案。'))[:5000]
+
+    if include_audio_script:
+        if local_tts_mode == 'edge_tts':
+            tts_base = 'local://edge-tts'
+            tts_key = ''
+            tts_model = 'edge-tts'
+            tts_voice = str(body.get('edge_tts_voice') or '').strip()
+        else:
+            tts_model = str(body.get('tts_model') or 'gpt-4o-mini-tts').strip()
+            tts_voice = str(body.get('tts_voice') or '').strip()
+            base_fallback = str(body.get('tts_base_url') or body.get('base_url') or '').strip()
+            key_fallback = str(body.get('tts_api_key') or body.get('api_key') or '').strip()
+            if not base_fallback or not key_fallback:
+                raise RequestError('选择云端配音模式时，请在 AI 设置填写配音服务地址和 API Key（或改选免费 Edge 配音）。')
+            tts_base, tts_key = audio_provider_settings(body, 'tts', base_fallback, key_fallback)
+        try:
+            mix, captions = build_complete_mix(
+                plan.get('audio_script'), prompt, planned, {},
+                tts_base, tts_key, tts_model, tts_voice,
+                revision_instruction, revision_context['plan']['audio'] if revision_context else None,
+            )
+        except (ai_audio.AudioError, complete_mix.MixError) as error:
+            raise RequestError(str(error)) from error
+        return {'clips': planned, 'textClips': captions, 'audioMix': mix, 'outputCanvas': canvas,
+            'explanation': explanation, 'agentUsed': selected_agent,
+            **({'revisionMediaIds': revision_context['folder']['media_ids']} if revision_context else {})}
+
+    text_clips = validate_ai_plan_text_clips(plan.get('text_clips', []), timeline_duration)
+    music_id = None
+    music_style = plan.get('music_style') or complete_mix.prompt_overrides(prompt).get('music_style')
+    if isinstance(music_style, str) and music_style.strip():
+        try:
+            resolved_style = ai_audio.resolve_music_style(music_style)
+            with tempfile.TemporaryDirectory(prefix='videofusion-bgm-', dir=DATA) as temporary:
+                bgm_path = Path(temporary) / 'music.wav'
+                ai_audio.generate_music(style=resolved_style, duration=max(0.5, min(300.0, timeline_duration)), output=bgm_path)
+                asset_id = uuid.uuid4().hex
+                bgm_name = f'AI 配乐 {resolved_style}.wav'
+                item = probe(bgm_path, bgm_name)
+                item.update(id=asset_id, name=bgm_name, generated_mix_audio='music', sha256=sha256_file(bgm_path))
+                with lock:
+                    os.replace(bgm_path, MEDIA / asset_id)
+                    media[asset_id] = item
+                    save_media_index()
+                music_id = asset_id
+        except (ai_audio.AudioError, RequestError, OSError):
+            music_id = None
+    return {'clips': planned, 'textClips': text_clips, 'outputCanvas': canvas,
+        'noNarration': True, 'musicId': music_id, 'explanation': explanation, 'agentUsed': selected_agent,
+        **({'revisionMediaIds': revision_context['folder']['media_ids']} if revision_context else {})}
+
+
+def _find_media_by_feishu_token(file_token, exclude_ids=None):
+    exclude = set(exclude_ids or ())
+    with lock:
+        for mid, item in media.items():
+            if mid in exclude:
+                continue
+            if item.get('feishu_file_token') == file_token and (MEDIA / mid).is_file():
+                return dict(item)
+    return None
+
+
+def _import_feishu_attachment(client, attachment, app_token, table_id, exclude_ids=None):
+    existing = _find_media_by_feishu_token(attachment['file_token'], exclude_ids=exclude_ids)
+    if existing:
+        return existing
+    name = Path(str(attachment.get('name') or 'feishu_media.mp4').replace('\\', '/')).name[:255] or 'feishu_media.mp4'
+    mid = uuid.uuid4().hex
+    tmp = MEDIA / (mid + '.feishu-download')
+    destination = MEDIA / mid
+    try:
+        sha256, _written = client.download_attachment(
+            attachment, tmp, app_token=app_token, table_id=table_id,
+        )
+        metadata = probe(tmp, name)
+        metadata.update(
+            id=mid, name=name, sha256=sha256,
+            feishu_file_token=attachment['file_token'],
+        )
+        os.replace(tmp, destination)
+        with lock:
+            media[mid] = metadata
+            save_media_index()
+        return metadata
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _sync_log(sync_id, message, **updates):
+    with lock:
+        job = sync_jobs.get(sync_id)
+        if not job:
+            return
+        if message:
+            job['logs'].append(message)
+            job['logs'] = job['logs'][-80:]
+            job['message'] = message
+        job.update(updates)
+
+
+def run_feishu_sync_job(sync_id, body):
+    """Background worker: pull Feishu Bitable rows, download assets, generate & write back scripts."""
+    try:
+        app_id = str(body.get('feishu_app_id') or '').strip()
+        app_secret = str(body.get('feishu_app_secret') or '').strip()
+        table_url = str(body.get('feishu_table_url') or '').strip()
+        selected_agent = str(body.get('script_agent') or 'codex').strip().lower()
+        codex_path = str(body.get('codex_path') or '')
+        antigravity_path = str(body.get('antigravity_path') or '')
+        agent_model = str(body.get('agent_model') or '')
+        prompt_template = str(body.get('script_prompt_template') or '')
+
+        _sync_log(sync_id, '正在连接飞书并解析多维表格…', progress=5)
+        client = feishu_sync.FeishuClient(app_id, app_secret)
+        target = client.resolve_bitable_target(table_url)
+        fields = client.list_fields(target['app_token'], target['table_id'])
+        field_map = feishu_sync.resolve_field_map(fields)
+        records = client.list_records(target['app_token'], target['table_id'], target.get('view_id'))
+
+        # Sync back any rows that were checked off manually in Feishu.
+        checked_ids = set()
+        pending_records = []
+        for rec in records:
+            record_id = rec.get('record_id')
+            row = rec.get('fields') or {}
+            if not record_id:
+                continue
+            if feishu_sync.extract_checkbox_value(row.get(field_map['is_edited'])):
+                checked_ids.add(record_id)
+            else:
+                pending_records.append(rec)
+
+        with lock:
+            changed_status = False
+            for folder in task_folders:
+                rid = folder.get('feishu_record_id')
+                if rid and rid in checked_ids and not folder.get('feishu_edited'):
+                    folder['feishu_edited'] = True
+                    changed_status = True
+            if changed_status:
+                save_task_folders()
+
+        total = len(pending_records)
+        _sync_log(
+            sync_id,
+            f'已读取表格「{target.get("title") or target["table_id"]}」，共 {len(records)} 条记录，待剪辑 {total} 条。',
+            progress=12, total_rows=total,
+        )
+        if total == 0:
+            _sync_log(sync_id, '没有待剪辑的新记录，已完成状态同步。', status='done', progress=100)
+            return
+
+        created_count = 0
+        updated_count = 0
+        skipped_count = 0
+        generated_scripts = 0
+        errors = []
+
+        for idx, rec in enumerate(pending_records, 1):
+            record_id = rec.get('record_id')
+            row = rec.get('fields') or {}
+            base_progress = 12 + int((idx - 1) / max(1, total) * 82)
+            try:
+                source_attachments = feishu_sync.extract_attachments(row.get(field_map['source_media']))
+                if not source_attachments:
+                    skipped_count += 1
+                    _sync_log(sync_id, f'第 {idx}/{total} 条（{record_id[:8]}）无原始素材，已跳过。',
+                              processed_rows=idx, skipped_rows=skipped_count, progress=base_progress)
+                    continue
+
+                ref_attachments = feishu_sync.extract_attachments(row.get(field_map['reference_video']))
+                existing_script = feishu_sync.extract_text_value(row.get(field_map['script']))
+                created_val = row.get(field_map['created_time'])
+
+                # 1. Download reference video (if provided)
+                ref_meta = None
+                ref_media_id = None
+                if ref_attachments:
+                    _sync_log(sync_id, f'[{idx}/{total}] 正在下载参考视频：{ref_attachments[0]["name"]}…',
+                              progress=base_progress + 2)
+                    imported_ref = _import_feishu_attachment(
+                        client, ref_attachments[0], target['app_token'], target['table_id'],
+                    )
+                    if imported_ref.get('type') != 'video':
+                        raise feishu_sync.FeishuError(f'参考视频列附件「{imported_ref["name"]}」不是视频文件。')
+                    ref_meta = imported_ref
+                    ref_media_id = imported_ref['id']
+
+                # 2. Download all source media items (1 = single edit, N = mashup into 1 video)
+                source_metas = []
+                source_media_ids = []
+                for s_idx, att in enumerate(source_attachments, 1):
+                    _sync_log(sync_id, f'[{idx}/{total}] 正在下载原始素材 {s_idx}/{len(source_attachments)}：{att["name"]}…',
+                              progress=base_progress + 5)
+                    exclude = {ref_media_id} if ref_media_id else set()
+                    imported = _import_feishu_attachment(
+                        client, att, target['app_token'], target['table_id'], exclude_ids=exclude,
+                    )
+                    if imported.get('type') not in ('video', 'image'):
+                        continue
+                    if imported['id'] not in source_media_ids:
+                        source_media_ids.append(imported['id'])
+                        source_metas.append(imported)
+
+                if not source_media_ids:
+                    skipped_count += 1
+                    _sync_log(sync_id, f'[{idx}/{total}] 原始素材列没有可用的视频或图片文件，已跳过。',
+                              processed_rows=idx, skipped_rows=skipped_count)
+                    continue
+
+                # 3. Generate editing script via selected Agent if Feishu column 4 is empty
+                script_text = existing_script
+                if not script_text:
+                    if not ref_media_id or not ref_meta:
+                        skipped_count += 1
+                        _sync_log(sync_id, f'[{idx}/{total}] 既无参考视频也无剪辑脚本，无法自动生成脚本，已跳过。',
+                                  processed_rows=idx, skipped_rows=skipped_count)
+                        continue
+                    agent_label = 'Codex' if selected_agent == 'codex' else 'Antigravity'
+                    _sync_log(sync_id, f'[{idx}/{total}] 正在调用 {agent_label} 分析参考视频并生成剪辑脚本…',
+                              progress=base_progress + 10)
+                    script_text = script_agent.generate_editing_script(
+                        agent=selected_agent,
+                        reference_video_path=MEDIA / ref_media_id,
+                        reference_meta=ref_meta,
+                        source_metas=source_metas,
+                        ffmpeg=FFMPEG,
+                        prompt_template=prompt_template,
+                        codex_path=codex_path,
+                        antigravity_path=antigravity_path,
+                        agent_model=agent_model,
+                        cache_root=DATA,
+                    )
+                    _sync_log(sync_id, f'[{idx}/{total}] 正在将剪辑脚本回写到飞书表格…',
+                              progress=base_progress + 15)
+                    client.update_record(
+                        target['app_token'], target['table_id'], record_id,
+                        {field_map['script']: script_text},
+                    )
+                    generated_scripts += 1
+                else:
+                    _sync_log(sync_id, f'[{idx}/{total}] 检测到飞书已有剪辑脚本，直接复用。')
+
+                # 4. Create or update local task folder
+                folder_name = feishu_sync.build_folder_name(created_val, source_attachments, record_id)
+                folder_payload = {
+                    'name': folder_name,
+                    'prompt': script_text,
+                    'media_ids': source_media_ids,
+                    'reference_video_id': ref_media_id,
+                }
+                feishu_meta = {
+                    'feishu_record_id': record_id,
+                    'feishu_app_token': target['app_token'],
+                    'feishu_table_id': target['table_id'],
+                    'feishu_field_is_edited': field_map['is_edited'],
+                    'feishu_created_time': feishu_sync.format_created_time(created_val),
+                    'feishu_edited': False,
+                    'feishu_script_agent': selected_agent,
+                }
+                with lock:
+                    validated = validate_task_folder_fields(folder_payload)
+                    existing_idx = next(
+                        (i for i, f in enumerate(task_folders) if f.get('feishu_record_id') == record_id),
+                        None,
+                    )
+                    if existing_idx is not None:
+                        task_folders[existing_idx] = {
+                            'id': task_folders[existing_idx]['id'],
+                            **validated,
+                            **feishu_meta,
+                        }
+                        updated_count += 1
+                    else:
+                        task_folders.append({'id': uuid.uuid4().hex, **validated, **feishu_meta})
+                        created_count += 1
+                    save_task_folders()
+
+                _sync_log(
+                    sync_id,
+                    f'[{idx}/{total}] 已同步任务文件夹「{folder_name}」（{len(source_media_ids)} 项原始素材）。',
+                    processed_rows=idx, created_folders=created_count, updated_folders=updated_count,
+                    generated_scripts=generated_scripts, skipped_rows=skipped_count,
+                    progress=12 + int(idx / max(1, total) * 84),
+                )
+            except (feishu_sync.FeishuError, script_agent.AgentError, RequestError) as row_err:
+                errors.append({'record_id': record_id, 'message': str(row_err)})
+                _sync_log(sync_id, f'[{idx}/{total}] 处理失败：{row_err}',
+                          processed_rows=idx, errors=list(errors))
+
+        summary = (
+            f'同步完成：新增 {created_count} 个、更新 {updated_count} 个任务文件夹，'
+            f'新生成脚本 {generated_scripts} 条'
+            + (f'，跳过 {skipped_count} 条' if skipped_count else '')
+            + (f'，失败 {len(errors)} 条' if errors else '')
+            + '。'
+        )
+        _sync_log(
+            sync_id, summary, status='done', progress=100,
+            created_folders=created_count, updated_folders=updated_count,
+            generated_scripts=generated_scripts, skipped_rows=skipped_count, errors=errors,
+        )
+    except (feishu_sync.FeishuError, script_agent.AgentError, RequestError) as err:
+        _sync_log(sync_id, f'同步失败：{err}', status='error', error=str(err))
+    except Exception as exc:
+        _sync_log(sync_id, f'同步发生未预期错误：{exc}', status='error', error=str(exc))
+
+
+def mark_folder_edited_in_feishu(body):
+    folder_id = body.get('task_folder_id')
+    if not isinstance(folder_id, str) or not re.fullmatch(r'[0-9a-f]{32}', folder_id):
+        raise RequestError('任务文件夹编号无效。')
+    with lock:
+        folder = next((f for f in task_folders if f['id'] == folder_id), None)
+        if not folder:
+            raise RequestError('找不到对应的任务文件夹。')
+        record_id = folder.get('feishu_record_id')
+        app_token = folder.get('feishu_app_token')
+        table_id = folder.get('feishu_table_id')
+        field_name = folder.get('feishu_field_is_edited') or feishu_sync.DEFAULT_FIELD_NAMES['is_edited']
+    if not record_id or not app_token or not table_id:
+        return {'ok': True, 'feishu_synced': False, 'message': '非飞书同步任务，无需回写。'}
+
+    app_id = str(body.get('feishu_app_id') or '').strip()
+    app_secret = str(body.get('feishu_app_secret') or '').strip()
+    try:
+        client = feishu_sync.FeishuClient(app_id, app_secret)
+        client.update_record(app_token, table_id, record_id, {field_name: True})
+    except feishu_sync.FeishuError as err:
+        raise RequestError(str(err)) from err
+
+    with lock:
+        target_folder = next((f for f in task_folders if f['id'] == folder_id), None)
+        if target_folder:
+            target_folder['feishu_edited'] = True
+            save_task_folders()
+    return {'ok': True, 'feishu_synced': True, 'record_id': record_id}
+
+
 def ai_plan(body):
     revision_context = None
     revision_instruction = None
@@ -1033,6 +1496,8 @@ def ai_plan(body):
             'clips': [{'id': mid, 'start': 0, 'end': get_item(mid)['duration']} for mid in original['media_ids']]}
     clips = validate_clips(body.get('clips'))
     prompt = body.get('prompt')
+    execution_mode = str(body.get('execution_mode') or '').strip().lower()
+    use_local_agent = execution_mode == 'local_agent' or str(body.get('base_url') or '').strip().lower() == 'local://agent'
     key = body.get('api_key')
     model = body.get('model')
     base = body.get('base_url')
@@ -1043,6 +1508,18 @@ def ai_plan(body):
         reference = get_item(reference_video_id)
         if reference.get('type') != 'video':
             raise RequestError('参考素材必须是视频。')
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise RequestError('请填写剪辑要求。')
+    if len(prompt) > 12000:
+        raise RequestError('AI 设置或提示词过长。')
+
+    if use_local_agent:
+        return _ai_plan_local_agent(
+            body=body, clips=clips, prompt=prompt, full_mix=full_mix,
+            reference_video_id=reference_video_id, reference=reference,
+            revision_context=revision_context, revision_instruction=revision_instruction,
+        )
+
     if not all(isinstance(x, str) and x.strip() for x in [prompt, model, base]):
         raise RequestError('请填写 AI 地址、模型和剪辑要求。')
     if base.strip() == 'local://builtin' and model.strip() == 'builtin-editor':
@@ -1053,13 +1530,20 @@ def ai_plan(body):
              'speed': c.get('speed', 1.0)} for index, c in enumerate(clips)], reference)
     if not isinstance(key, str) or not key.strip():
         raise RequestError('远程 AI 接口需要填写 API 密钥。')
-    if len(prompt) > 12000 or len(key) > 5000 or len(model) > 500 or len(base) > 2048:
+    if len(key) > 5000 or len(model) > 500 or len(base) > 2048:
         raise RequestError('AI 设置或提示词过长。')
-    u = urllib.parse.urlsplit(base.strip())
-    if u.scheme != 'https' and not (u.scheme == 'http' and u.hostname in ('127.0.0.1', 'localhost', '::1')):
+    try:
+        u = urllib.parse.urlsplit(base.strip())
+        port = u.port
+    except ValueError:
+        raise RequestError('API 地址无效。') from None
+    if u.scheme != 'https' and not (u.scheme == 'http' and u.hostname in ai_transport.LOOPBACK):
         raise RequestError('API 地址必须使用 HTTPS，本地服务可使用 HTTP。')
-    if not u.hostname or u.username or u.password or u.query or u.fragment:
+    if (not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment
+            or port == 0 or '\\' in base or any(ord(ch) < 33 or ord(ch) == 127 for ch in base.strip())):
         raise RequestError('API 地址无效。')
+    if re.search(r'[^\x21-\x7e]', key.strip()):
+        raise RequestError('请在 AI 设置中填写有效的 API 密钥。')
     original_prompt = prompt
     if revision_instruction:
         # Match regular explicit override semantics while letting the latest feedback win.
@@ -1180,14 +1664,20 @@ def ai_plan(body):
         {'role':'user','content':content}], 'temperature':0.2}
     if model.strip().lower() == 'qwen3.8-max':
         plan_request['response_format'] = {'type': 'json_object'}
+        if u.hostname.endswith(('.maas.qianwenaiapi.com', '.maas.aliyuncs.com')):
+            plan_request['enable_thinking'] = False
     data = json.dumps(plan_request, ensure_ascii=False).encode()
     request = urllib.request.Request(endpoint, data=data, headers={'Content-Type':'application/json','Authorization':'Bearer '+key.strip()}, method='POST')
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            raw = response.read(2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024:
-                raise RequestError('AI 返回内容过大。')
-            result = json.loads(raw)
+        raw = ai_transport.read(request, timeout=120, limit=MAX_JSON, retry=True)
+    except urllib.error.HTTPError as error:
+        raise RequestError(f'剪辑规划接口请求失败（{ai_audio.http_error_detail(error)}），请检查地址、模型和密钥。') from None
+    except ai_transport.CONNECTION_ERRORS as error:
+        raise RequestError(f'剪辑规划接口连接失败（{ai_transport.connection_detail(error)}）。') from None
+    if len(raw) > MAX_JSON:
+        raise RequestError('AI 返回内容过大。')
+    try:
+        result = json.loads(raw)
         content = result['choices'][0]['message']['content']
         if not isinstance(content, str):
             raise ValueError()
@@ -1215,12 +1705,8 @@ def ai_plan(body):
                 **({'revisionMediaIds': revision_context['folder']['media_ids']} if revision_context else {})}
         text_clips = validate_ai_plan_text_clips(plan.get('text_clips', []), timeline_duration)
         return {'clips': planned, 'textClips': text_clips, 'explanation': explanation}
-    except urllib.error.HTTPError as e:
-        raise RequestError(f'剪辑规划接口请求失败（{ai_audio.http_error_detail(e)}），请检查地址、模型和密钥。')
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise RequestError('无法连接 AI 接口，请检查地址和网络。')
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise RequestError('AI 返回格式无效，请重试或更换模型。')
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise RequestError('AI 返回格式无效，请重试或更换模型。') from None
 
 def validate_ai_plan_text_clips(raw_text_clips, timeline_duration):
     """Validate bounded, editable title overlays against the planned output duration."""
@@ -1357,7 +1843,7 @@ class Handler(BaseHTTPRequestHandler):
                 metadata = {}
                 folder_id = body.get('taskFolderId')
                 if folder_id is not None:
-                    if not full_mix or not isinstance(folder_id, str):
+                    if not isinstance(folder_id, str):
                         raise RequestError('成片任务文件夹无效。')
                     with lock:
                         folder = next((item.copy() for item in task_folders if item['id'] == folder_id), None)
@@ -1407,6 +1893,42 @@ class Handler(BaseHTTPRequestHandler):
                     with lock:
                         active_plans -= 1
                 return
+            if url.path == '/api/feishu/test':
+                try:
+                    client = feishu_sync.FeishuClient(
+                        str(body.get('feishu_app_id') or ''),
+                        str(body.get('feishu_app_secret') or ''),
+                    )
+                    self.send_json(client.test_connection(str(body.get('feishu_table_url') or '')))
+                except feishu_sync.FeishuError as err:
+                    raise RequestError(str(err)) from err
+                return
+            if url.path == '/api/feishu/sync':
+                app_id = str(body.get('feishu_app_id') or '').strip()
+                app_secret = str(body.get('feishu_app_secret') or '').strip()
+                table_url = str(body.get('feishu_table_url') or '').strip()
+                if not app_id or not app_secret:
+                    raise RequestError('请先在 AI 设置中填写飞书 App ID 和 App Secret。')
+                if not table_url:
+                    raise RequestError('请先在 AI 设置中填写飞书多维表格链接。')
+                with lock:
+                    if any(job.get('status') == 'running' for job in sync_jobs.values()):
+                        raise RequestError('已有飞书同步任务正在运行，请等待当前同步完成。')
+                    sync_id = uuid.uuid4().hex
+                    sync_jobs[sync_id] = {
+                        'id': sync_id, 'status': 'running', 'progress': 0,
+                        'message': '正在初始化同步任务…',
+                        'total_rows': 0, 'processed_rows': 0,
+                        'created_folders': 0, 'updated_folders': 0,
+                        'generated_scripts': 0, 'skipped_rows': 0,
+                        'errors': [], 'logs': [],
+                    }
+                threading.Thread(target=run_feishu_sync_job, args=(sync_id, body), daemon=True).start()
+                self.send_json({'sync_id': sync_id})
+                return
+            if url.path == '/api/feishu/mark-edited':
+                self.send_json(mark_folder_edited_in_feishu(body))
+                return
             self.send_json({'error':'接口不存在。'},404)
         except RequestError as e: self.send_json({'error':str(e)},400)
         except (BrokenPipeError, ConnectionResetError): pass
@@ -1437,7 +1959,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             url=urllib.parse.urlsplit(self.path); path=url.path
-            if path=='/api/health': self.send_json({'ok':True}); return
+            if path == '/api/health': self.send_json({'ok':True}); return
+            if path == '/api/agents/status':
+                qs = urllib.parse.parse_qs(url.query)
+                codex_p = (qs.get('codex_path') or [''])[0]
+                agy_p = (qs.get('antigravity_path') or [''])[0]
+                self.send_json({
+                    'agents': script_agent.detect_agents(codex_p, agy_p),
+                    'default_prompt_template': script_agent.DEFAULT_SCRIPT_PROMPT_TEMPLATE,
+                    'default_feishu_table_url': feishu_sync.DEFAULT_FEISHU_TABLE_URL,
+                }); return
+            match_sync = re.fullmatch(r'/api/feishu/sync/([0-9a-f]{32})', path)
+            if match_sync:
+                with lock:
+                    sjob = sync_jobs.get(match_sync.group(1))
+                    snapshot = json.loads(json.dumps(sjob)) if sjob else None
+                if not snapshot:
+                    self.send_json({'error': '同步任务不存在。'}, 404); return
+                self.send_json(snapshot); return
             if path=='/api/completed-mixes':
                 with lock:
                     history = revisions.list_completed(JOBS_DIR, revision_assets_present)
@@ -1518,8 +2057,12 @@ class Handler(BaseHTTPRequestHandler):
                 index=next((i for i,folder in enumerate(task_folders) if folder['id']==match.group(1)),None)
                 if index is None:
                     self.send_json({'error':'任务文件夹不存在。'},404); return
-                folder={'id':match.group(1), **validate_task_folder_fields(body,task_folders[index])}
-                task_folders[index]=folder
+                existing_folder = task_folders[index]
+                preserved = {k: existing_folder[k] for k in FEISHU_FOLDER_KEYS if k in existing_folder}
+                if 'feishu_edited' in body and isinstance(body['feishu_edited'], bool):
+                    preserved['feishu_edited'] = body['feishu_edited']
+                folder = {'id': match.group(1), **validate_task_folder_fields(body, existing_folder), **preserved}
+                task_folders[index] = folder
                 save_task_folders()
             self.send_json(folder)
         except RequestError as e: self.send_json({'error':str(e)},400)

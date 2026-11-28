@@ -11,3 +11,7 @@ graphify-out/
 benchmarks/
 .env*
 *.enc
+*.exe
+*.dmg
+*.zip
+rea-video-cache/

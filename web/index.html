@@ -9,7 +9,10 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><strong>Video Studio</strong></div>
-  <button class="button subtle" id="settings-button" type="button">⚙ AI 设置</button>
+  <div class="topbar-actions">
+    <button class="button primary" id="feishu-sync-button" type="button">⟳ 一键同步</button>
+    <button class="button subtle" id="settings-button" type="button">⚙ AI 设置</button>
+  </div>
 </header>
 <main class="workspace">
   <section class="media panel" aria-label="素材与 AI 混剪">
@@ -17,14 +20,26 @@
       <button class="tab active" data-tab="media" type="button" aria-pressed="true">素材</button>
       <button class="tab" data-tab="ai" type="button" aria-pressed="false">AI 助手</button>
     </nav>
+    <section class="sync-banner hidden" id="feishu-sync-panel" aria-live="polite">
+      <div class="sync-banner-head">
+        <strong id="feishu-sync-title">飞书一键同步</strong>
+        <button class="icon-button" id="feishu-sync-close" type="button" aria-label="隐藏同步进度">✕</button>
+      </div>
+      <p class="sync-status" id="feishu-sync-message"></p>
+      <div class="sync-progress-track"><div class="sync-progress-bar" id="feishu-sync-bar"></div></div>
+      <details class="sync-logs-box" id="feishu-sync-logs-wrap">
+        <summary>同步详情日志</summary>
+        <ul class="sync-logs" id="feishu-sync-logs"></ul>
+      </details>
+    </section>
     <div class="panel-body tab-page" id="media-page">
-      <div class="section-heading"><div><h2>媒体素材</h2><p>导入素材，按任务整理后开始混剪。</p></div><span id="media-count" class="muted">0 项</span></div>
+      <div class="section-heading"><div><h2>媒体素材</h2><p>支持飞书一键同步，或本地导入素材后开始混剪。</p></div><span id="media-count" class="muted">0 项</span></div>
       <button class="import-box" id="import-button" type="button"><span class="import-icon" aria-hidden="true">＋</span><strong>导入素材</strong><small>选择视频、图片或音频文件</small></button>
       <input id="file-input" type="file" accept="video/*,image/*,audio/*" multiple hidden>
       <section class="task-folders" aria-labelledby="task-folders-title">
         <div class="task-folders-heading"><div><h3 id="task-folders-title">AI 混剪任务文件夹</h3><p>为每条成片选择素材、参考视频和混剪要求。</p></div><button class="button subtle compact" id="task-folder-create" type="button">＋ 新建文件夹</button></div>
         <div id="task-folder-list" class="task-folder-list"></div>
-        <p id="task-folder-empty" class="muted">还没有任务文件夹。新建后选择素材并填写混剪要求。</p>
+        <p id="task-folder-empty" class="muted">还没有任务文件夹。可点击顶部“一键同步”拉取飞书任务，或手动新建文件夹。</p>
         <nav class="pagination hidden" id="folders-pagination" aria-label="任务文件夹分页"></nav>
       </section>
       <div class="bulk-actions" aria-label="素材批量管理">
@@ -38,7 +53,7 @@
       <nav class="pagination hidden" id="media-pagination" aria-label="素材分页"></nav>
     </div>
     <div class="panel-body tab-page hidden" id="ai-page">
-      <div class="section-heading"><div><h2>AI 助手</h2><p>按素材任务文件夹生成配音、配乐和字幕。</p></div><button class="link-button" id="ai-settings-link" type="button">配置 AI 接口 →</button></div>
+      <div class="section-heading"><div><h2>AI 助手</h2><p id="ai-mode-badge">按素材任务文件夹自动规划、配音、配乐和字幕。</p></div><button class="link-button" id="ai-settings-link" type="button">配置 Agent / 飞书 →</button></div>
       <button class="button primary wide" id="ai-batch-export" type="button" disabled>✦ 启动批量 AI 混剪</button>
       <p class="batch-summary muted" id="batch-summary" role="status" aria-live="polite"></p>
       <section class="ai-results" aria-labelledby="batch-results-title">
@@ -77,28 +92,80 @@
     <div class="dialog-actions"><button class="button subtle" id="task-folder-cancel" type="button">取消</button><button class="button primary" id="task-folder-save" type="button">保存文件夹</button></div>
   </div>
 </dialog>
-<dialog id="settings-dialog">
-  <form method="dialog" class="dialog-head"><div><h2>AI 接口设置</h2><p>为剪辑规划、参考音频分析和配音选择模型</p></div><button class="icon-button" aria-label="关闭">✕</button></form>
-  <div class="dialog-body">
-    <label>API Base URL<input id="api-url" type="url" placeholder="https://api.example.com/v1"></label>
-    <label>剪辑规划模型<input id="api-model" type="text" placeholder="视觉模型名称"></label>
-    <label>API Key<input id="api-key" type="password" autocomplete="off" placeholder="输入服务的 API Key" aria-describedby="ai-storage-hint"></label>
-    <label>音频理解模型<input id="api-audio-model" type="text" placeholder="使用带音轨的参考视频时必填" aria-describedby="ai-audio-model-hint"></label>
-    <p class="hint" id="ai-audio-model-hint">需要识别参考配乐风格时，请用支持声音理解的模型（例如百炼工作空间的 qwen3.5-omni-plus）。语音转写模型只能识别说话内容。</p>
-    <label>配音模型<input id="api-tts-model" type="text" placeholder="默认 gpt-4o-mini-tts"></label>
-    <label>配音音色<input id="api-tts-voice" type="text" placeholder="留空自动挑选预设音色" aria-describedby="ai-tts-hint"></label>
-    <p class="hint" id="ai-tts-hint">千问配音模型使用百炼语音合成接口；可留空自动选音色，或填写该模型支持的音色。配乐在本地生成。</p>
-    <details id="ai-audio-connections">
-      <summary>音频服务单独配置（可选）</summary>
-      <p class="hint" id="ai-audio-connections-hint">留空沿用上方地址和密钥。如果地址换了域名、协议或端口，请为该服务单独填写密钥。剪辑服务没有 Omni 权限时，可以在这里配置有权限的百炼工作空间。</p>
-      <label>音频理解 Base URL<input id="api-audio-url" type="url" placeholder="留空沿用上方 API Base URL" aria-describedby="ai-audio-connections-hint"></label>
-      <label>音频理解 API Key<input id="api-audio-key" type="password" autocomplete="off" placeholder="同地址可留空" aria-describedby="ai-audio-connections-hint"></label>
-      <label>配音 Base URL<input id="api-tts-url" type="url" placeholder="留空沿用上方 API Base URL" aria-describedby="ai-audio-connections-hint"></label>
-      <label>配音 API Key<input id="api-tts-key" type="password" autocomplete="off" placeholder="同地址可留空" aria-describedby="ai-audio-connections-hint"></label>
+<dialog id="settings-dialog" class="settings-modal">
+  <form method="dialog" class="dialog-head"><div><h2>AI、Agent 与飞书设置</h2><p>配置飞书同步、本地 Codex / Antigravity Agent 及可选云端接口</p></div><button class="icon-button" aria-label="关闭">✕</button></form>
+  <div class="dialog-body settings-body">
+    <fieldset class="settings-group">
+      <legend>飞书多维表格同步</legend>
+      <label>飞书 App ID<input id="feishu-app-id" type="text" autocomplete="off" placeholder="例如：cli_xxxxxxxxxxxx"></label>
+      <label>飞书 App Secret<input id="feishu-app-secret" type="password" autocomplete="off" placeholder="输入飞书应用的 App Secret"></label>
+      <label>飞书多维表格链接<input id="feishu-table-url" type="url" placeholder="https://xxx.feishu.cn/wiki/... 或 /base/..."></label>
+      <div class="inline-action-row">
+        <button class="button subtle compact" id="feishu-test-button" type="button">测试飞书连接</button>
+        <span class="hint inline-status" id="feishu-test-status"></span>
+      </div>
+    </fieldset>
+
+    <fieldset class="settings-group">
+      <legend>本地 Agent 与混剪执行引擎</legend>
+      <label>混剪执行模式
+        <select id="execution-mode">
+          <option value="local_agent">本地 Agent 模式（Codex / Antigravity 直接规划剪辑，免云端 API）</option>
+          <option value="cloud_api">云端 API 模式（使用下方配置的视觉 / 音频 / 配音接口）</option>
+        </select>
+      </label>
+      <label>脚本生成与剪辑 Agent
+        <select id="script-agent">
+          <option value="codex">Codex CLI</option>
+          <option value="antigravity">Antigravity CLI (agy)</option>
+        </select>
+      </label>
+      <p class="hint agent-detect-box" id="agent-detect-status">正在检测本机 Codex 与 Antigravity CLI 状态…</p>
+      <div id="local-agent-tts-fields">
+        <label>本地模式配音方式
+          <select id="local-tts-mode">
+            <option value="edge_tts">免费 Edge 神经网络配音（免 API Key，推荐）</option>
+            <option value="none">无 AI 旁白（保留原声 + 剪辑 + 字幕/本地配乐）</option>
+            <option value="cloud_tts">使用下方云端配音接口</option>
+          </select>
+        </label>
+        <label id="edge-tts-voice-row">Edge 配音音色（可选）<input id="edge-tts-voice" type="text" placeholder="留空按语言自动选音色，如 en-US-AvaNeural / zh-CN-XiaoxiaoNeural"></label>
+      </div>
+      <div class="prompt-template-head">
+        <label for="script-prompt-template">参考视频分析提问词 / 脚本格式要求</label>
+        <button class="link-button compact-link" id="reset-prompt-template" type="button">恢复默认模板</button>
+      </div>
+      <textarea id="script-prompt-template" rows="7" maxlength="12000" placeholder="输入让 Codex / Antigravity 分析参考视频并生成剪辑脚本的提示词与格式要求"></textarea>
+      <p class="hint">点击下方“保存设置”后会加密持久化保存。飞书“一键同步”自动生成剪辑脚本时将使用此模板。</p>
+      <details id="agent-advanced-section">
+        <summary>Agent 高级路径与模型覆盖（可选）</summary>
+        <label>Codex CLI 路径<input id="codex-path" type="text" placeholder="留空自动检测 codex.exe"></label>
+        <label>Antigravity CLI (agy) 路径<input id="antigravity-path" type="text" placeholder="留空自动检测 agy.exe"></label>
+        <label>Agent 模型名称（可选）<input id="agent-model" type="text" placeholder="留空使用对应 CLI 的默认模型"></label>
+      </details>
+    </fieldset>
+
+    <details id="cloud-api-section">
+      <summary>云端 AI 接口配置（选择“云端 API 模式”或“云端配音”时填写）</summary>
+      <label>API Base URL<input id="api-url" type="url" placeholder="https://api.example.com/v1"></label>
+      <label>剪辑规划模型<input id="api-model" type="text" placeholder="视觉模型名称"></label>
+      <label>API Key<input id="api-key" type="password" autocomplete="off" placeholder="输入服务的 API Key" aria-describedby="ai-storage-hint"></label>
+      <label>音频理解模型<input id="api-audio-model" type="text" placeholder="使用带音轨的参考视频时必填" aria-describedby="ai-audio-model-hint"></label>
+      <p class="hint" id="ai-audio-model-hint">需要识别参考配乐风格时，请用支持声音理解的模型（例如百炼工作空间的 qwen3.5-omni-plus）。语音转写模型只能识别说话内容。</p>
+      <label>配音模型<input id="api-tts-model" type="text" placeholder="默认 gpt-4o-mini-tts"></label>
+      <label>配音音色<input id="api-tts-voice" type="text" placeholder="留空自动挑选预设音色" aria-describedby="ai-tts-hint"></label>
+      <p class="hint" id="ai-tts-hint">千问配音模型使用百炼语音合成接口；可留空自动选音色，或填写该模型支持的音色。配乐在本地生成。</p>
+      <details id="ai-audio-connections">
+        <summary>音频服务单独配置（可选）</summary>
+        <p class="hint" id="ai-audio-connections-hint">留空沿用上方地址和密钥。如果地址换了域名、协议或端口，请为该服务单独填写密钥。剪辑服务没有 Omni 权限时，可以在这里配置有权限的百炼工作空间。</p>
+        <label>音频理解 Base URL<input id="api-audio-url" type="url" placeholder="留空沿用上方 API Base URL" aria-describedby="ai-audio-connections-hint"></label>
+        <label>音频理解 API Key<input id="api-audio-key" type="password" autocomplete="off" placeholder="同地址可留空" aria-describedby="ai-audio-connections-hint"></label>
+        <label>配音 Base URL<input id="api-tts-url" type="url" placeholder="留空沿用上方 API Base URL" aria-describedby="ai-audio-connections-hint"></label>
+        <label>配音 API Key<input id="api-tts-key" type="password" autocomplete="off" placeholder="同地址可留空" aria-describedby="ai-audio-connections-hint"></label>
+      </details>
     </details>
-    <p class="hint">参考画面、音频采样和旁白脚本会发送至各自配置的服务。</p>
+
     <p class="hint" id="ai-storage-hint"></p>
-    <p class="hint">批量混剪和修改成片需要可用的剪辑规划和配音服务。</p>
     <p class="settings-error hidden" id="settings-error" role="alert"></p>
     <div class="dialog-actions"><button class="button subtle" id="settings-cancel" type="button">取消</button><button class="button primary" id="settings-save" type="button">保存设置</button></div>
   </div>

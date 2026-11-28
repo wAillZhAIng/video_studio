@@ -12,8 +12,12 @@ const FIELD_LIMITS = {
   base_url: 2048, model: 500, api_key: 5000, audio_model: 160,
   audio_base_url: 2048, audio_api_key: 5000, tts_model: 160,
   tts_voice: 160, tts_base_url: 2048, tts_api_key: 5000,
+  execution_mode: 32, script_agent: 32, codex_path: 1024,
+  antigravity_path: 1024, agent_model: 160, local_tts_mode: 32,
+  edge_tts_voice: 160, script_prompt_template: 12000,
+  feishu_app_id: 256, feishu_app_secret: 512, feishu_table_url: 2048,
 };
-const MAX_FILE_BYTES = 128 * 1024;
+const MAX_FILE_BYTES = 256 * 1024;
 
 function normalizeSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;

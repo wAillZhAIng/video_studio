@@ -16,6 +16,11 @@ import urllib.request
 import wave
 from pathlib import Path
 
+if __package__:
+    from . import ai_transport
+else:
+    import ai_transport
+
 
 class AudioError(ValueError):
     """A safe, user-facing error from the audio pipeline."""
@@ -27,7 +32,6 @@ _REFERENCE_RATE = 24000
 _REFERENCE_LIMIT = 36.0
 _MAX_TTS_BYTES = 16 * 1024 * 1024
 _LOCALE_PATTERN = re.compile(r'([a-zA-Z]{2,3})(?:-([a-zA-Z]{4}))?(?:-([a-zA-Z]{2}|[0-9]{3}))?')
-_LOOPBACK = {'127.0.0.1', 'localhost', '::1'}
 _QWEN_OMNI = re.compile(r'qwen(?:3\.5-omni-(?:plus|flash)|3\.8-omni-flash|3-omni-flash)(?:-\d{4}-\d{2}-\d{2})?')
 _QWEN_TTS = re.compile(r'qwen-audio-3\.[01]-tts-(?:plus|flash)(?:-\d{4}-\d{2}-\d{2})?')
 _TOKEN_PLAN_HOST = 'token-plan.cn-beijing.maas.aliyuncs.com'
@@ -101,12 +105,6 @@ def resolve_music_style(style):
     raise AudioError('无法生成该配乐风格，请选用以下风格之一：' + '、'.join(MUSIC_STYLES) + '。')
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Do not forward the bearer token or reference audio to a redirect target.
-        return None
-
-
 def _validate_base(base_url):
     if not isinstance(base_url, str) or len(base_url) > 2048:
         raise AudioError('音频 AI 接口地址无效。')
@@ -122,7 +120,7 @@ def _validate_base(base_url):
             or '\\' in base_url or any(ord(ch) < 33 or ord(ch) == 127 for ch in base_url)):
         raise AudioError('音频 AI 接口地址无效。')
     if parsed.scheme != 'https' and not (
-            parsed.scheme == 'http' and hostname in _LOOPBACK):
+            parsed.scheme == 'http' and hostname in ai_transport.LOOPBACK):
         raise AudioError('音频 AI 接口须使用 HTTPS，本地回环服务可使用 HTTP。')
     return parsed
 
@@ -191,13 +189,6 @@ def http_error_detail(error):
     return detail
 
 
-def _provider_opener(url):
-    # System-wide proxies are not relevant to explicitly configured loopback providers.
-    if urllib.parse.urlsplit(url).hostname in _LOOPBACK:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-    return urllib.request.build_opener(_NoRedirect())
-
-
 def _model_name(model, label):
     if (not isinstance(model, str) or not model.strip() or len(model) > 500
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in model)):
@@ -216,13 +207,12 @@ def _post_json(base_url, endpoint, api_key, body, label, byte_limit):
     request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'),
         headers=headers, method='POST')
     try:
-        with _provider_opener(url).open(request, timeout=75) as response:
-            data = response.read(byte_limit + 1)
+        data = ai_transport.read(request, timeout=75, limit=byte_limit)
     except urllib.error.HTTPError as exc:
         detail = http_error_detail(exc)
         raise AudioError(f'{label}接口返回 {detail}；请检查该地域、模型及 API 权限。') from None
-    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
-        raise AudioError(f'无法连接{label}接口或请求超时，请检查 AI 设置。') from None
+    except ai_transport.CONNECTION_ERRORS as exc:
+        raise AudioError(f'{label}接口连接失败（{ai_transport.connection_detail(exc)}）。') from None
     if not data or len(data) > byte_limit:
         raise AudioError(f'{label}接口返回的数据为空或超过限制。')
     return data
@@ -482,13 +472,12 @@ def _download_qwen_audio(url, base_url):
         raise AudioError('千问语音合成返回了未受信任的音频下载地址。') from None
     try:
         request = urllib.request.Request(url, headers={'Accept': 'audio/wav, application/octet-stream'})
-        with _provider_opener(url).open(request, timeout=45) as response:
-            audio_bytes = response.read(_MAX_TTS_BYTES + 1)
+        audio_bytes = ai_transport.read(request, timeout=45, limit=_MAX_TTS_BYTES, retry=True)
     except urllib.error.HTTPError as exc:
         detail = http_error_detail(exc)
         raise AudioError(f'下载千问配音失败（{detail}）。') from None
-    except (OSError, ValueError, http.client.HTTPException):
-        raise AudioError('无法下载千问配音或下载超时。') from None
+    except ai_transport.CONNECTION_ERRORS as exc:
+        raise AudioError(f'下载千问配音失败（{ai_transport.connection_detail(exc)}）。') from None
     if not audio_bytes or len(audio_bytes) > _MAX_TTS_BYTES:
         raise AudioError('千问配音文件为空或超过大小限制。')
     return audio_bytes
@@ -540,8 +529,92 @@ def _wav_peak_and_length(path):
         raise AudioError('语音合成返回了无法解码的音频。') from None
 
 
+def _edge_voice(locale, voice_style, preferred_voice):
+    if preferred_voice and preferred_voice.strip():
+        return preferred_voice.strip()
+    low_voice = _default_voice(voice_style) in {'onyx', 'ash'} and not re.search(
+        r'\bfemale\b|女声', voice_style or '', re.I)
+    voices = {
+        'en-US': ('en-US-AndrewNeural', 'en-US-AvaNeural'),
+        'en-GB': ('en-GB-RyanNeural', 'en-GB-SoniaNeural'),
+        'en-AU': ('en-AU-WilliamNeural', 'en-AU-NatashaNeural'),
+        'zh-CN': ('zh-CN-YunxiNeural', 'zh-CN-XiaoxiaoNeural'),
+        'zh-TW': ('zh-TW-YunJheNeural', 'zh-TW-HsiaoChenNeural'),
+        'zh-HK': ('zh-HK-WanLungNeural', 'zh-HK-HiuMaanNeural'),
+        'yue': ('zh-HK-WanLungNeural', 'zh-HK-HiuMaanNeural'),
+        'ja-JP': ('ja-JP-KeitaNeural', 'ja-JP-NanamiNeural'),
+        'ko-KR': ('ko-KR-InJoonNeural', 'ko-KR-SunHiNeural'),
+        'es-MX': ('es-MX-JorgeNeural', 'es-MX-DaliaNeural'),
+        'es-ES': ('es-ES-AlvaroNeural', 'es-ES-ElviraNeural'),
+        'fr-FR': ('fr-FR-HenriNeural', 'fr-FR-DeniseNeural'),
+        'de-DE': ('de-DE-ConradNeural', 'de-DE-KatjaNeural'),
+        'pt-BR': ('pt-BR-AntonioNeural', 'pt-BR-FranciscaNeural'),
+        'it-IT': ('it-IT-DiegoNeural', 'it-IT-ElsaNeural'),
+        'ru-RU': ('ru-RU-DmitryNeural', 'ru-RU-SvetlanaNeural'),
+        'vi-VN': ('vi-VN-NamMinhNeural', 'vi-VN-HoaiMyNeural'),
+        'th-TH': ('th-TH-NiwatNeural', 'th-TH-PremwadeeNeural'),
+        'id-ID': ('id-ID-ArdiNeural', 'id-ID-GadisNeural'),
+        'ar-SA': ('ar-SA-HamedNeural', 'ar-SA-ZariyahNeural'),
+        'hi-IN': ('hi-IN-MadhurNeural', 'hi-IN-SwaraNeural'),
+    }
+    lang_fallback = {
+        'en': 'en-US', 'zh': 'zh-CN', 'ja': 'ja-JP', 'ko': 'ko-KR', 'es': 'es-MX',
+        'fr': 'fr-FR', 'de': 'de-DE', 'pt': 'pt-BR', 'it': 'it-IT', 'ru': 'ru-RU',
+        'vi': 'vi-VN', 'th': 'th-TH', 'id': 'id-ID', 'ar': 'ar-SA', 'hi': 'hi-IN',
+    }
+    key = locale if locale in voices else lang_fallback.get(locale.split('-')[0], 'en-US')
+    male, female = voices[key]
+    return male if low_voice else female
+
+
+def synthesize_speech_edge(*, text, locale, voice_style, tts_voice, ffmpeg, output):
+    """Synthesize speech via Microsoft Edge neural voices without requiring an API key."""
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 1000:
+        raise AudioError('旁白语句为空或超过长度限制。')
+    locale = normalize_locale(locale)
+    if not locale:
+        raise AudioError('无法确定旁白语言，请在混剪要求中明确指定。')
+    if tts_voice and (not isinstance(tts_voice, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,120}', tts_voice)):
+        raise AudioError('Edge 配音音色名称无效。')
+    voice = _edge_voice(locale, _clean_text(voice_style, 240), tts_voice)
+    try:
+        import asyncio
+        import edge_tts
+    except ImportError:
+        raise AudioError('当前运行环境缺少 edge-tts 组件，无法使用免 Key 配音。') from None
+
+    output = Path(output)
+    with tempfile.TemporaryDirectory(prefix='vf-edge-tts-') as temp:
+        mp3_path = Path(temp) / 'speech.mp3'
+        try:
+            async def _run():
+                communicate = edge_tts.Communicate(text=text.strip(), voice=voice)
+                await communicate.save(str(mp3_path))
+            asyncio.run(_run())
+        except Exception as exc:
+            raise AudioError(f'Edge 免 Key 配音合成失败（{type(exc).__name__}），请检查网络连接。') from None
+        if not mp3_path.is_file() or mp3_path.stat().st_size == 0:
+            raise AudioError('Edge 配音未返回有效音频数据。')
+        try:
+            _run_ffmpeg([ffmpeg, '-hide_banner', '-loglevel', 'error', '-y',
+                '-i', str(mp3_path), '-map', '0:a:0', '-vn', '-sn', '-dn',
+                '-ac', '1', '-ar', str(_AUDIO_RATE), '-c:a', 'pcm_s16le', '-t', '90', str(output)],
+                'Edge 配音音频解码失败，请重试。')
+            peak, length = _wav_peak_and_length(output)
+            if peak < 50 or length < 0.05:
+                raise AudioError('Edge 配音返回静音或语音过短，已停止导出。')
+        except AudioError:
+            output.unlink(missing_ok=True)
+            raise
+
+
 def synthesize_speech(*, text, locale, voice_style, base_url, api_key, tts_model, tts_voice, ffmpeg, output):
     """Synthesize a fresh line with a stock voice and accent/delivery guidance."""
+    if (isinstance(tts_model, str) and tts_model.strip().lower() == 'edge-tts') or (
+            isinstance(base_url, str) and base_url.strip().lower() == 'local://edge-tts'):
+        synthesize_speech_edge(text=text, locale=locale, voice_style=voice_style,
+            tts_voice=tts_voice, ffmpeg=ffmpeg, output=output)
+        return
     if not isinstance(text, str) or not 0 < len(text.strip()) <= 1000:
         raise AudioError('旁白语句为空或超过长度限制。')
     locale = normalize_locale(locale)

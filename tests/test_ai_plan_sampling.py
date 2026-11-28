@@ -39,7 +39,8 @@ class AiPlanSamplingTests(unittest.TestCase):
         with patch.object(main, "validate_clips", side_effect=lambda values: [dict(value) for value in values]), \
                 patch.object(main, "get_item", return_value=item), \
                 patch.object(main, "extract_ai_sample", return_value=b"jpeg") as extract, \
-                patch.object(main.urllib.request, "urlopen", return_value=_Response(response_bytes)):
+                patch.object(main.urllib.request, "build_opener") as make_opener:
+            make_opener.return_value.open.return_value = _Response(response_bytes)
             result = main.ai_plan({
                 "clips": [clip],
                 "prompt": "按素材内容生成短片",

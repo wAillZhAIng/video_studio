@@ -1,14 +1,28 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+const DEFAULT_FEISHU_TABLE_URL = '';
 const state = {
   media: [],
   taskFolders: [],
-  ai: {base_url:'local://builtin', model:'builtin-editor', api_key:'', audio_model:'', tts_model:'', tts_voice:''}
+  defaultPromptTemplate: '',
+  defaultFeishuTableUrl: DEFAULT_FEISHU_TABLE_URL,
+  agents: null,
+  ai: {
+    base_url:'local://builtin', model:'builtin-editor', api_key:'',
+    audio_model:'', audio_base_url:'', audio_api_key:'',
+    tts_model:'', tts_voice:'', tts_base_url:'', tts_api_key:'',
+    execution_mode:'local_agent', script_agent:'codex',
+    codex_path:'', antigravity_path:'', agent_model:'',
+    local_tts_mode:'edge_tts', edge_tts_voice:'',
+    script_prompt_template:'',
+    feishu_app_id:'', feishu_app_secret:'', feishu_table_url:DEFAULT_FEISHU_TABLE_URL
+  }
 };
 let toastTimer;
 let editingTaskFolderId = null;
 let processing = false;
+let syncing = false;
 let currentPlayback = null;
 const resultsById = new Map();
 const revisionControls = new Map();
@@ -297,11 +311,30 @@ function renderTaskFolders(){
     const count=document.createElement('span');const available=(folder.media_ids||[]).filter(id=>supported.some(asset=>asset.id===id)).length;
     count.className='task-folder-count';count.textContent=`${available} 项素材`;
     heading.append(title,count);
+    const badges=document.createElement('div');badges.className='folder-badges';
+    if(folder.feishu_record_id){
+      const statusBadge=document.createElement('span');
+      statusBadge.className=`badge ${folder.feishu_edited?'edited':'pending'}`;
+      statusBadge.textContent=folder.feishu_edited?'飞书已剪辑':'飞书待剪辑';
+      badges.append(statusBadge);
+      if(folder.feishu_script_agent){
+        const agentBadge=document.createElement('span');
+        agentBadge.className='badge edited';
+        agentBadge.textContent=folder.feishu_script_agent==='antigravity'?'Antigravity':'Codex';
+        badges.append(agentBadge);
+      }
+    }
     const prompt=document.createElement('p');prompt.className='task-folder-prompt';prompt.textContent=folder.prompt||'尚未填写混剪要求';
     const reference=folder.reference_video_id ? state.media.find(asset=>asset.id===folder.reference_video_id) : null;
+    if(badges.childNodes.length)card.append(badges);
     if(reference){const ref=document.createElement('p');ref.className='task-folder-reference';ref.textContent=`参考视频：${reference.name}（${reference.has_audio?'参考画面和音频':'参考画面'}）`;ref.title=reference.name;card.append(ref);}
     const actions=document.createElement('div');actions.className='task-folder-actions';
     const edit=document.createElement('button');edit.type='button';edit.className='button subtle compact';edit.textContent='编辑';edit.addEventListener('click',()=>openTaskFolderDialog(folder));
+    if(folder.feishu_record_id && folder.feishu_edited){
+      const reset=document.createElement('button');reset.type='button';reset.className='button subtle compact';reset.textContent='重新加入待剪辑';
+      reset.addEventListener('click',()=>void setFolderEditedState(folder,false));
+      actions.append(reset);
+    }
     const remove=document.createElement('button');remove.type='button';remove.className='button subtle compact';remove.textContent='删除';remove.addEventListener('click',()=>void removeTaskFolder(folder));
     actions.append(edit,remove);card.append(heading,prompt,actions);list.append(card);
   }
@@ -365,15 +398,50 @@ async function removeTaskFolder(folder){
   try{await request(`/api/task-folders/${encodeURIComponent(folder.id)}`,{method:'DELETE'});await loadTaskFolders();toast('任务文件夹已删除');}
   catch(error){toast(`删除任务文件夹失败：${error.message}`);}
 }
+async function setFolderEditedState(folder, edited){
+  try{
+    await request(`/api/task-folders/${encodeURIComponent(folder.id)}`,{
+      method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({feishu_edited:edited})
+    });
+    await loadTaskFolders();
+    toast(edited?'已标记为已剪辑':'已重新加入待剪辑队列');
+  }catch(error){toast(`更新状态失败：${error.message}`);}
+}
 
+function pendingTaskFolders() {
+  return state.taskFolders.filter(folder => !folder.feishu_edited);
+}
+function updateAiModeBadge() {
+  const badge = $('ai-mode-badge');
+  if (!badge) return;
+  const pending = pendingTaskFolders().length;
+  const total = state.taskFolders.length;
+  const mode = state.ai.execution_mode || 'local_agent';
+  if (mode === 'local_agent') {
+    const agentName = (state.ai.script_agent || 'codex') === 'antigravity' ? 'Antigravity CLI' : 'Codex CLI';
+    const ttsLabel = {edge_tts:'免费 Edge 配音', none:'无旁白（保留原声）', cloud_tts:'云端配音'}[state.ai.local_tts_mode || 'edge_tts'] || '免费 Edge 配音';
+    badge.textContent = `本地 Agent 模式（${agentName} · ${ttsLabel}）· 待剪辑 ${pending}/${total} 个`;
+  } else {
+    badge.textContent = `云端 API 模式 · 待剪辑 ${pending}/${total} 个`;
+  }
+}
 function updateTaskControls() {
-  $('ai-batch-export').disabled = processing || deleting || !state.taskFolders.length;
+  const pendingCount = pendingTaskFolders().length;
+  $('ai-batch-export').disabled = processing || syncing || deleting || !pendingCount;
+  if (!processing) {
+    $('ai-batch-export').textContent = pendingCount
+      ? `✦ 启动批量 AI 混剪（待剪辑 ${pendingCount} 项）`
+      : '✦ 启动批量 AI 混剪';
+  }
+  const syncBtn = $('feishu-sync-button');
+  if (syncBtn) syncBtn.disabled = processing || syncing || deleting;
+  updateAiModeBadge();
   updateDeleteControls();
   for (const [id, controls] of revisionControls) {
     const job = resultsById.get(id);
     const folder = state.taskFolders.find(f => f.id === job?.task_folder_id);
     const unavailable = !folder || job.can_revise === false;
-    controls.submit.disabled = processing || deleting || unavailable;
+    controls.submit.disabled = processing || syncing || deleting || unavailable;
     controls.input.disabled = unavailable;
     controls.status.hidden = !unavailable;
     controls.status.textContent = !folder
@@ -508,8 +576,23 @@ async function loadCompleted() {
 async function configuredAi() {
   await aiSettingsReady;
   const settings = Object.fromEntries(Object.entries(state.ai).filter(([,value]) => value));
+  settings.execution_mode = settings.execution_mode || 'local_agent';
+  settings.script_agent = settings.script_agent || 'codex';
+  settings.local_tts_mode = settings.local_tts_mode || 'edge_tts';
+  if (settings.execution_mode === 'local_agent') {
+    if (settings.local_tts_mode === 'cloud_tts') {
+      const ttsBase = settings.tts_base_url || (settings.base_url !== 'local://builtin' ? settings.base_url : '');
+      const ttsKey = settings.tts_api_key || settings.api_key;
+      if (!ttsBase || !ttsKey) {
+        toast('当前选择了云端配音，请填写配音地址和密钥（或切换为免费 Edge 配音）');
+        void openSettings();
+        return null;
+      }
+    }
+    return settings;
+  }
   if (!settings.base_url || !settings.model || !settings.api_key || settings.base_url === 'local://builtin') {
-    toast('完整混剪需要支持配音的 AI 接口，请先完成 AI 设置');
+    toast('云端 API 模式需要填写视觉和配音接口；或切换为“本地 Agent 模式”免配云端 API');
     void openSettings();
     return null;
   }
@@ -529,15 +612,21 @@ async function waitForRender(id, card) {
 }
 async function createMix(folder, settings, card, revision=null) {
   let selected = [];
+  const isLocalAgent = settings.execution_mode === 'local_agent';
+  const agentName = settings.script_agent === 'antigravity' ? 'Antigravity' : 'Codex';
   if (!revision) {
     selected = [...new Set(folder.media_ids || [])].map(item).filter(asset => asset && ['video','image'].includes(asset.type));
     if (!folder.prompt?.trim()) throw new Error('未填写混剪要求');
     if (!selected.length) throw new Error('没有可用的视频或图片素材');
     if (selected.length > 100) throw new Error('单个任务最多使用 100 项素材');
     const reference = folder.reference_video_id ? item(folder.reference_video_id) : null;
-    if (reference?.has_audio && !settings.audio_model) throw new Error('参考视频含音轨，请在 AI 设置填写音频理解模型');
+    if (!isLocalAgent && reference?.has_audio && !settings.audio_model) {
+      throw new Error('参考视频含音轨，请在 AI 设置填写音频理解模型');
+    }
   }
-  setResultStatus(card, revision ? '正在根据修改意见重新混剪…' : '正在分析素材、生成配音和音乐…');
+  setResultStatus(card, revision
+    ? (isLocalAgent ? `正在由 ${agentName} 根据修改意见重新规划…` : '正在根据修改意见重新混剪…')
+    : (isLocalAgent ? `正在由 ${agentName} 看片规划并合成配音与音乐…` : '正在分析素材、生成配音和音乐…'));
   const plan = await post('/api/ai-plan', {
     ...settings, complete_mix:true,
     ...(revision ? {revision} : {
@@ -551,7 +640,8 @@ async function createMix(folder, settings, card, revision=null) {
     selected = ids.map(item);
     if (!selected.length || selected.some(asset => !asset)) throw new Error('找不到此成片的原始素材');
   }
-  const payload = VideoFusionBatchTasks.createRenderPayload(folder, selected, plan, {completeMix:true});
+  const completeMixRender = !plan.noNarration;
+  const payload = VideoFusionBatchTasks.createRenderPayload(folder, selected, plan, {completeMix:completeMixRender});
   setResultStatus(card, `正在准备 ${payload.width}×${payload.height} 成片…`);
   const queued = await post('/api/render', {
     ...payload, taskFolderId:folder.id,
@@ -560,15 +650,49 @@ async function createMix(folder, settings, card, revision=null) {
   });
   const rendered = await waitForRender(queued.job_id, card);
   showCompleted({
-    ...rendered, id:queued.job_id, task_folder_id:folder.id, can_revise:true,
+    ...rendered, id:queued.job_id, task_folder_id:folder.id, can_revise:completeMixRender,
     ...(revision ? {revision_of:revision.jobId, revision_instruction:revision.instruction} : {})
   }, card, plan);
 }
+async function markFolderEditedInFeishu(folder, card) {
+  if (!folder.feishu_record_id) return;
+  try {
+    const result = await post('/api/feishu/mark-edited', {
+      task_folder_id: folder.id,
+      feishu_app_id: state.ai.feishu_app_id || '',
+      feishu_app_secret: state.ai.feishu_app_secret || '',
+    });
+    if (result.feishu_synced) {
+      const target = state.taskFolders.find(f => f.id === folder.id);
+      if (target) target.feishu_edited = true;
+      renderTaskFolders();
+      addResultNote(card, '已自动勾选飞书「是否已剪辑」复选框');
+    }
+  } catch (error) {
+    addResultNote(card, `成片已完成，但回写飞书「是否已剪辑」失败：${error.message}`);
+    const retryBtn = button('重试勾选飞书');
+    retryBtn.addEventListener('click', async () => {
+      retryBtn.disabled = true;
+      try {
+        await markFolderEditedInFeishu(folder, card);
+        retryBtn.remove();
+      } finally {
+        retryBtn.disabled = false;
+      }
+    });
+    card.article.querySelector('.result-actions')?.append(retryBtn);
+  }
+}
 async function runBatchAiTasks() {
   const settings = await configuredAi();
-  if (!settings || processing || deleting) return;
-  if (!state.taskFolders.length) return toast('请先在素材页创建 AI 混剪任务文件夹');
-  const folders = JSON.parse(JSON.stringify(state.taskFolders));
+  if (!settings || processing || syncing || deleting) return;
+  const pending = pendingTaskFolders();
+  if (!pending.length) {
+    return toast(state.taskFolders.length
+      ? '当前所有飞书任务均已剪辑完成；请先同步新素材或重置任务状态'
+      : '请先点击“一键同步”拉取飞书任务，或在素材页创建任务文件夹');
+  }
+  const folders = JSON.parse(JSON.stringify(pending));
   const start = $('ai-batch-export');
   const summary = $('batch-summary');
   processing = true;
@@ -583,6 +707,7 @@ async function runBatchAiTasks() {
       const card = makeResultCard(folder.name);
       try {
         await createMix(folder, settings, card);
+        await markFolderEditedInFeishu(folder, card);
         completed++;
       } catch (error) {
         failed++;
@@ -592,7 +717,6 @@ async function runBatchAiTasks() {
     summary.textContent = `批量处理结束：${completed} 个成功，${failed} 个失败。`;
   } finally {
     processing = false;
-    start.textContent = '✦ 启动批量 AI 混剪';
     updateTaskControls();
   }
 }
@@ -623,23 +747,82 @@ async function reviseMix(job, input) {
 const AI_SETTING_INPUTS={
   base_url:'api-url',model:'api-model',api_key:'api-key',
   audio_model:'api-audio-model',audio_base_url:'api-audio-url',audio_api_key:'api-audio-key',
-  tts_model:'api-tts-model',tts_voice:'api-tts-voice',tts_base_url:'api-tts-url',tts_api_key:'api-tts-key'
+  tts_model:'api-tts-model',tts_voice:'api-tts-voice',tts_base_url:'api-tts-url',tts_api_key:'api-tts-key',
+  execution_mode:'execution-mode',script_agent:'script-agent',
+  codex_path:'codex-path',antigravity_path:'antigravity-path',agent_model:'agent-model',
+  local_tts_mode:'local-tts-mode',edge_tts_voice:'edge-tts-voice',
+  script_prompt_template:'script-prompt-template',
+  feishu_app_id:'feishu-app-id',feishu_app_secret:'feishu-app-secret',feishu_table_url:'feishu-table-url'
 };
 let aiSettingsLoadMessage='';
 const desktopAiSettings=globalThis.VideoFusionDesktop;
 $('ai-storage-hint').textContent=desktopAiSettings
-  ? '保存设置后会用系统加密存储，重启后自动恢复。'
+  ? '保存设置后将使用系统加密存储（含飞书 App Secret 与提示词模板），重启后自动恢复。'
   : '浏览器模式下，设置仅在当前页面有效。';
 const aiSettingsReady=(async()=>{
   if(!desktopAiSettings)return;
   try{
     const result=await desktopAiSettings.loadAiSettings();
-    if(result.status==='ok')state.ai={...state.ai,...result.settings};
+    if(result.status==='ok'){
+      const loaded=result.settings||{};
+      state.ai={
+        ...state.ai,
+        ...loaded,
+        execution_mode: loaded.execution_mode || 'local_agent',
+        script_agent: loaded.script_agent || 'codex',
+        local_tts_mode: loaded.local_tts_mode || 'edge_tts',
+        feishu_table_url: loaded.feishu_table_url || state.defaultFeishuTableUrl,
+      };
+    }
     else if(result.status!=='empty')aiSettingsLoadMessage='无法读取上次的 AI 设置；请检查系统加密存储是否可用，再重新保存。';
   }catch{
     aiSettingsLoadMessage='无法读取上次的 AI 设置，请重新保存。';
   }
+  updateAiModeBadge();
 })();
+async function loadAgentDefaults(codexPath='', antigravityPath=''){
+  try{
+    const params=new URLSearchParams();
+    if(codexPath)params.set('codex_path',codexPath);
+    if(antigravityPath)params.set('antigravity_path',antigravityPath);
+    const data=await request('/api/agents/status'+(params.toString()?`?${params}`:''));
+    state.agents=data.agents||null;
+    if(data.default_prompt_template)state.defaultPromptTemplate=data.default_prompt_template;
+    if(data.default_feishu_table_url)state.defaultFeishuTableUrl=data.default_feishu_table_url;
+    if(!state.ai.script_prompt_template && state.defaultPromptTemplate){
+      state.ai.script_prompt_template=state.defaultPromptTemplate;
+    }
+    if(!state.ai.feishu_table_url && state.defaultFeishuTableUrl){
+      state.ai.feishu_table_url=state.defaultFeishuTableUrl;
+    }
+    renderAgentDetectStatus();
+  }catch{}
+}
+function renderAgentDetectStatus(){
+  const el=$('agent-detect-status');
+  if(!el)return;
+  if(!state.agents){
+    el.textContent='正在检测本机 Codex 与 Antigravity CLI 状态…';
+    return;
+  }
+  const c=state.agents.codex||{};
+  const a=state.agents.antigravity||{};
+  const r=state.agents.rea_video||{};
+  el.textContent=[
+    `Codex CLI：${c.available ? `✓ 已就绪 (${c.path})` : '✕ 未检测到（请在下方指定路径或安装 Codex）'}`,
+    `Antigravity CLI (agy)：${a.available ? `✓ 已就绪 (${a.path})` : '✕ 未检测到（请安装 agy 或在下方指定路径）'}`,
+    `rea-video 拆片引擎：${r.available ? `✓ 已就绪，默认启用 (${r.path})` : '未检测到（自动回退为标准抽帧分析）'}`
+  ].join('\n');
+}
+function syncSettingsVisibility(){
+  const mode=$('execution-mode').value||'local_agent';
+  const localTts=$('local-tts-mode').value||'edge_tts';
+  $('local-agent-tts-fields').classList.toggle('hidden', mode!=='local_agent');
+  $('edge-tts-voice-row').classList.toggle('hidden', mode!=='local_agent' || localTts!=='edge_tts');
+  if(mode==='cloud_api' || (mode==='local_agent' && localTts==='cloud_tts')){
+    $('cloud-api-section').open=true;
+  }
+}
 function aiServiceOrigin(value,label){
   try{
     const url=new URL(value);
@@ -655,19 +838,75 @@ function showAiSettingsError(message=''){
 async function openSettings(){
   await aiSettingsReady;
   if($('settings-dialog').open)return;
-  for(const [key,id] of Object.entries(AI_SETTING_INPUTS))$(id).value=state.ai[key]||'';
+  if(!state.defaultPromptTemplate)await loadAgentDefaults(state.ai.codex_path,state.ai.antigravity_path);
+  for(const [key,id] of Object.entries(AI_SETTING_INPUTS)){
+    const el=$(id);
+    if(!el)continue;
+    let val=state.ai[key]||'';
+    if(key==='execution_mode' && !val)val='local_agent';
+    if(key==='script_agent' && !val)val='codex';
+    if(key==='local_tts_mode' && !val)val='edge_tts';
+    if(key==='feishu_table_url' && !val)val=state.defaultFeishuTableUrl;
+    if(key==='script_prompt_template' && !val)val=state.defaultPromptTemplate;
+    el.value=val;
+  }
   $('ai-audio-connections').open=Boolean(state.ai.audio_base_url||state.ai.audio_api_key||state.ai.tts_base_url||state.ai.tts_api_key);
+  $('cloud-api-section').open=(state.ai.execution_mode==='cloud_api')||(state.ai.local_tts_mode==='cloud_tts');
+  $('feishu-test-status').textContent='';
+  $('feishu-test-status').className='hint inline-status';
+  syncSettingsVisibility();
+  void loadAgentDefaults($('codex-path').value.trim(), $('antigravity-path').value.trim());
   showAiSettingsError(aiSettingsLoadMessage);
   $('settings-dialog').showModal();
 }
+$('execution-mode').onchange=syncSettingsVisibility;
+$('local-tts-mode').onchange=syncSettingsVisibility;
+$('reset-prompt-template').onclick=()=>{
+  if(state.defaultPromptTemplate){
+    $('script-prompt-template').value=state.defaultPromptTemplate;
+    toast('已恢复默认分析提问词模板（点击“保存设置”生效）');
+  }
+};
+$('feishu-test-button').onclick=async()=>{
+  const btn=$('feishu-test-button');
+  const status=$('feishu-test-status');
+  const appId=$('feishu-app-id').value.trim();
+  const appSecret=$('feishu-app-secret').value.trim();
+  const tableUrl=$('feishu-table-url').value.trim();
+  if(!appId||!appSecret||!tableUrl){
+    status.textContent='请先填写 App ID、App Secret 和多维表格链接。';
+    status.className='hint inline-status err';
+    return;
+  }
+  btn.disabled=true;
+  status.textContent='正在连接飞书并校验 5 列字段…';
+  status.className='hint inline-status';
+  try{
+    const res=await post('/api/feishu/test',{
+      feishu_app_id:appId, feishu_app_secret:appSecret, feishu_table_url:tableUrl
+    });
+    const cols=Object.values(res.field_map||{}).join(' / ');
+    status.textContent=`连接成功：「${res.title}」，共 ${res.total_records} 条，待剪辑 ${res.pending_records} 条（列：${cols}）`;
+    status.className='hint inline-status ok';
+  }catch(error){
+    status.textContent=error.message;
+    status.className='hint inline-status err';
+  }finally{
+    btn.disabled=false;
+  }
+};
 $('settings-button').onclick=openSettings;$('ai-settings-link').onclick=openSettings;$('settings-cancel').onclick=()=>$('settings-dialog').close();
 $('settings-save').onclick=async()=>{
-  const settings=Object.fromEntries(Object.entries(AI_SETTING_INPUTS).map(([key,id])=>[key,$(id).value.trim()]));
+  const settings=Object.fromEntries(Object.entries(AI_SETTING_INPUTS).map(([key,id])=>[key,($(id)?.value||'').trim()]));
+  settings.execution_mode=settings.execution_mode||'local_agent';
+  settings.script_agent=settings.script_agent||'codex';
+  settings.local_tts_mode=settings.local_tts_mode||'edge_tts';
   try{
     const primaryOrigin=settings.base_url&&settings.base_url!=='local://builtin'?aiServiceOrigin(settings.base_url,'API Base URL'):'';
     for(const [service,label] of [['audio','音频理解'],['tts','配音']]){
       const endpoint=settings[`${service}_base_url`];
       if(endpoint&&aiServiceOrigin(endpoint,`${label} Base URL`)!==primaryOrigin&&!settings[`${service}_api_key`]){
+        $('cloud-api-section').open=true;
         $('ai-audio-connections').open=true;
         throw new Error(`${label}使用不同的服务地址，请填写该服务的 API Key。`);
       }
@@ -687,12 +926,84 @@ $('settings-save').onclick=async()=>{
     }
     aiSettingsLoadMessage='';
     state.ai=settings;
+    updateAiModeBadge();
     $('settings-dialog').close();
-    toast(desktopAiSettings?'AI 设置已加密保存':'AI 设置已保存至当前会话');
+    toast(desktopAiSettings?'设置已加密保存（含飞书配置与提示词模板）':'设置已保存至当前会话');
   }catch{
     showAiSettingsError('未能保存 AI 设置，请重试。');
   }finally{button.disabled=false;}
 };
+
+function renderSyncPanel(job){
+  const panel=$('feishu-sync-panel');
+  const msg=$('feishu-sync-message');
+  const bar=$('feishu-sync-bar');
+  const list=$('feishu-sync-logs');
+  panel.classList.remove('hidden');
+  msg.textContent=job.message||'正在同步…';
+  msg.classList.toggle('error', job.status==='error');
+  bar.style.width=`${Math.max(0, Math.min(100, Number(job.progress)||0))}%`;
+  list.replaceChildren();
+  for(const line of (job.logs||[])){
+    const li=document.createElement('li');
+    li.textContent=line;
+    list.append(li);
+  }
+  list.scrollTop=list.scrollHeight;
+}
+async function runFeishuSync(){
+  await aiSettingsReady;
+  if(syncing||processing||deleting)return;
+  const appId=(state.ai.feishu_app_id||'').trim();
+  const appSecret=(state.ai.feishu_app_secret||'').trim();
+  const tableUrl=(state.ai.feishu_table_url||state.defaultFeishuTableUrl||'').trim();
+  if(!appId||!appSecret||!tableUrl){
+    toast('请先在设置中填写飞书 App ID、App Secret 和多维表格链接');
+    void openSettings();
+    return;
+  }
+  syncing=true;
+  updateTaskControls();
+  const btn=$('feishu-sync-button');
+  btn.textContent='⟳ 同步中…';
+  $('feishu-sync-logs-wrap').open=true;
+  renderSyncPanel({status:'running',progress:3,message:'正在启动飞书一键同步…',logs:['正在连接本地服务…']});
+  try{
+    const started=await post('/api/feishu/sync',{
+      feishu_app_id:appId,
+      feishu_app_secret:appSecret,
+      feishu_table_url:tableUrl,
+      script_agent:state.ai.script_agent||'codex',
+      codex_path:state.ai.codex_path||'',
+      antigravity_path:state.ai.antigravity_path||'',
+      agent_model:state.ai.agent_model||'',
+      script_prompt_template:state.ai.script_prompt_template||state.defaultPromptTemplate||'',
+    });
+    for(;;){
+      const job=await request(`/api/feishu/sync/${encodeURIComponent(started.sync_id)}`);
+      renderSyncPanel(job);
+      if(job.status==='done'){
+        await Promise.allSettled([loadMedia(), loadTaskFolders()]);
+        toast(job.message||'飞书一键同步完成');
+        break;
+      }
+      if(job.status==='error'){
+        toast(job.error||job.message||'飞书同步失败');
+        break;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+  }catch(error){
+    renderSyncPanel({status:'error',progress:0,message:`同步失败：${error.message}`,logs:[error.message]});
+    toast(`飞书同步失败：${error.message}`);
+  }finally{
+    syncing=false;
+    btn.textContent='⟳ 一键同步';
+    updateTaskControls();
+  }
+}
+$('feishu-sync-button').onclick=()=>void runFeishuSync();
+$('feishu-sync-close').onclick=()=>$('feishu-sync-panel').classList.add('hidden');
 
 for (const tab of document.querySelectorAll('.tab')) {
   tab.addEventListener('click', () => {
@@ -736,12 +1047,15 @@ $('file-input').addEventListener('change', async event => {
   }
 });
 (async () => {
+  await aiSettingsReady;
   const tasks = [
     ['素材', loadMedia()],
     ['任务文件夹', loadTaskFolders()],
-    ['成片记录', loadCompleted()]
+    ['成片记录', loadCompleted()],
+    ['本地 Agent 状态', loadAgentDefaults(state.ai.codex_path, state.ai.antigravity_path)]
   ];
   for (const [index, result] of (await Promise.allSettled(tasks.map(([, task]) => task))).entries()) {
     if (result.status === 'rejected') toast(`无法读取${tasks[index][0]}：${result.reason.message}`);
   }
+  updateTaskControls();
 })();
