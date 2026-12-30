@@ -906,6 +906,19 @@ class StoryboardPipelineTests(unittest.TestCase):
         self.assertEqual(by_slot["参考脚本"]["duration"], 15)
         self.assertEqual(by_slot["裂变脚本1"]["duration"], 13)
 
+        # 3) Voiceover Chinese translation stripping prevents Seedance from burning Chinese subtitles
+        from backend import seedance_worker
+
+        dirty_prompt = (
+            "【口播文案（英文+中文）】\n"
+            "00:19-00:25（对比与转化）：Say hello to soft heels! Tap below and get yours now.（迎接嫩滑脚跟吧！点击下方立刻入手。）\n"
+            "【00:00-00:01】美式主卧，无文字。"
+        )
+        cleaned = seedance_worker.sanitize_prompt_for_video_model(dirty_prompt)
+        self.assertIn("Say hello to soft heels! Tap below and get yours now.", cleaned)
+        self.assertNotIn("点击下方立刻入手", cleaned)
+        self.assertIn("【00:00-00:01】美式主卧，无文字。", cleaned)
+
     def test_local_product_upload_and_ffmpeg_probe_fallback(self):
         from fastapi.testclient import TestClient
 

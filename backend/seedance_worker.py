@@ -20,6 +20,25 @@ def _safe_filename(name: str) -> str:
     return cleaned[:80] or "video"
 
 
+def sanitize_prompt_for_video_model(prompt: str) -> str:
+    """Strip bilingual parenthesized Chinese translations on voiceover lines so Seedance never renders Chinese text."""
+    txt = (prompt or "").strip()
+    if not txt:
+        return ""
+    out_lines: list[str] = []
+    for line in txt.splitlines():
+        s = line
+        if re.search(r"口播文案.*中文", s):
+            s = re.sub(r"（[^）]*中文[^）]*）", "（纯外语画外音，仅人声口播，严禁在画面显示任何字幕、文字或贴片）", s)
+            s = re.sub(r"\([^)]*中文[^)]*\)", "（纯外语画外音，仅人声口播，严禁在画面显示任何字幕、文字或贴片）", s)
+        elif re.search(r"(?:00:\d{2}|口播|台词|旁白|voiceover)", s, re.I) and re.search(r"[A-Za-z]{3,}", s):
+            # Remove trailing/inline Chinese translation in parentheses after foreign spoken text
+            s = re.sub(r"[（(][^）)]*[\u4e00-\u9fff][^）)]*[）)]\s*$", "", s).rstrip()
+            s = re.sub(r"(?<=[.!?\x22'”])\s*[（(][^）)]*[\u4e00-\u9fff][^）)]*[）)]", "", s)
+        out_lines.append(s)
+    return "\n".join(out_lines)
+
+
 def probe_video_info(video_path: Path, settings: dict[str, str]) -> tuple[float, bool]:
     """Return (duration_seconds, has_audio) via ffprobe, falling back to ffmpeg -i."""
     if not video_path.is_file():
@@ -173,7 +192,7 @@ class SeedanceWorker:
                 update_task_fields(task_id, {"step": 2, "step_message": "步骤 2/3：创建视频生成任务…"})
                 payload: dict[str, Any] = {
                     "model": norm_model,
-                    "prompt": task["prompt"],
+                    "prompt": sanitize_prompt_for_video_model(task["prompt"]),
                     "resolution": norm_res,
                     "duration": norm_dur,
                     "ratio": task["ratio"],
