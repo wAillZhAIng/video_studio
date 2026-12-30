@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Seedance 全自动视频工坊</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14; --panel: #131822; --surface: #1a202e; --surface-2: #11151f;
+      --line: #283145; --text: #eef2f8; --muted: #94a0b8;
+      --primary: #5b8cff; --primary-2: #7c5cff; --accent: #2dd4bf;
+      --warn: #fbbf24; --danger: #f87171;
+      font: 13.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+
+    .topbar {
+      height: 60px; background: #10141e; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 20px; flex-shrink: 0; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--primary), var(--accent)); color: #08121c; font-weight: 900; font-size: 15px;
+    }
+    .nav { display: flex; gap: 4px; background: var(--bg); padding: 4px; border-radius: 10px; border: 1px solid var(--line); }
+    .nav-btn { border: 0; background: transparent; color: var(--muted); padding: 7px 14px; border-radius: 7px; font-weight: 600; font-size: 12.5px; }
+    .nav-btn.active { background: var(--surface); color: var(--text); }
+    .top-actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 13px; border-radius: 8px; border: 1px solid var(--line);
+      background: var(--surface); color: var(--text); font-weight: 600; font-size: 12.5px; white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { filter: brightness(1.12); }
+    .btn-primary { border: none; background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #fff; }
+    .btn-accent { border: none; background: var(--accent); color: #06211e; }
+    .btn-danger { border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.12); color: #fca5a5; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+
+    .view { display: none; flex: 1; min-height: 0; overflow: hidden; }
+    .view.active { display: flex; }
+    .sidebar { width: 310px; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; flex-shrink: 0; }
+    .pane-head { padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .scroll { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .main { flex: 1; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 15px; display: flex; flex-direction: column; gap: 10px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .row-l { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .empty { color: var(--muted); font-size: 12.5px; text-align: center; padding: 26px 12px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .b-ok { background: rgba(45,212,191,0.14); color: var(--accent); border: 1px solid rgba(45,212,191,0.3); }
+    .b-blue { background: rgba(91,140,255,0.16); color: #93b4ff; border: 1px solid rgba(91,140,255,0.35); }
+    .b-warn { background: rgba(251,191,36,0.14); color: var(--warn); border: 1px solid rgba(251,191,36,0.35); }
+    .b-err { background: rgba(248,113,113,0.14); color: var(--danger); border: 1px solid rgba(248,113,113,0.35); }
+    .b-muted { background: var(--surface); color: var(--muted); border: 1px solid var(--line); }
+
+    .prod-item { padding: 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); cursor: pointer; display: flex; flex-direction: column; gap: 7px; }
+    .prod-item.active { border-color: var(--primary); background: rgba(91,140,255,0.09); }
+    .thumb-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+    .thumb-img { width: 46px; height: 46px; border-radius: 7px; object-fit: cover; border: 1px solid var(--line); background: #0f141e; }
+
+    .script-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+    .s-card { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .s-card.fission { border-color: rgba(91,140,255,0.45); }
+    .s-text { font-size: 12px; line-height: 1.65; color: #d5deee; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; }
+    .tag { display: inline-block; padding: 0 5px; border-radius: 4px; background: rgba(56,189,248,0.15); color: #38bdf8; font-weight: 600; font-size: 11px; }
+
+    .engine-group { display: flex; gap: 6px; }
+    .eng-pill { padding: 5px 11px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 600; }
+    .eng-pill.active { border-color: var(--accent); color: var(--accent); background: rgba(45,212,191,0.1); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    .inline-sel { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 4px 6px; font-size: 12px; }
+
+    .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .video-box { border: 1px solid var(--line); border-radius: 10px; background: #090c11; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .video-el { width: 100%; height: 260px; border-radius: 8px; background: #04060a; object-fit: contain; }
+    .timeline-bar { height: 14px; border-radius: 6px; background: #1f2b3d; position: relative; overflow: hidden; }
+    .bad-seg { position: absolute; top: 0; bottom: 0; background: rgba(248,113,113,0.8); }
+    .good-seg { height: 100%; background: rgba(45,212,191,0.45); width: 100%; }
+
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; color: var(--muted); }
+    .field input, .field select, .field textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font-size: 12.5px; }
+    .toast { position: fixed; right: 20px; bottom: 20px; background: var(--surface); border: 1px solid var(--accent); padding: 10px 16px; border-radius: 9px; font-size: 12.5px; display: none; box-shadow: 0 12px 32px rgba(0,0,0,0.55); z-index: 99; }
+
+    .more-menu { position: relative; display: inline-block; }
+    .more-menu > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; user-select: none; }
+    .more-menu > summary::-webkit-details-marker { display: none; }
+    .more-menu[open] > summary { border-color: var(--primary); }
+    .more-pop { position: absolute; right: 0; top: calc(100% + 6px); min-width: 220px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 6px; display: flex; flex-direction: column; gap: 2px; z-index: 50; box-shadow: 0 14px 36px rgba(0,0,0,0.6); }
+    .menu-item { background: transparent; border: 0; color: var(--text); text-align: left; padding: 8px 10px; border-radius: 6px; font-size: 12.5px; width: 100%; }
+    .menu-item:hover { background: var(--surface-2); }
+    .menu-item.danger { color: #fca5a5; }
+    .fold-box { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+    .fold-box > summary { padding: 10px 14px; cursor: pointer; font-weight: 600; font-size: 12.5px; list-style: none; }
+    .fold-box > summary::-webkit-details-marker { display: none; }
+    .fold-box > summary::before { content: '▸ '; color: var(--muted); }
+    .fold-box[open] > summary::before { content: '▾ '; }
+    .fold-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .status-pill { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--muted); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-pill.busy { color: var(--accent); border-color: rgba(45,212,191,0.4); background: rgba(45,212,191,0.08); }
+    .status-pill.paused { color: var(--warn); border-color: rgba(251,191,36,0.4); }
+    .x-btn { border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 4px; }
+    .x-btn:hover { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">SF</div>
+      <strong>Seedance 全自动视频工坊</strong>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" data-view="fission" onclick="go('fission')">① 飞书同步与脚本</button>
+      <button class="nav-btn" data-view="queue" onclick="go('queue')">② 视频生成队列 <span class="badge b-blue" id="nav-queue-count">0</span></button>
+      <button class="nav-btn" data-view="library" onclick="go('library')">③ 成片库与去穿模 <span class="badge b-blue" id="nav-lib-count">0</span></button>
+      <button class="nav-btn" data-view="settings" onclick="go('settings')">④ 系统设置</button>
+    </nav>
+    <div id="top-status-pill" class="status-pill">空闲就绪</div>
+  </header>
+
+  <!-- ① 飞书同步与脚本 -->
+  <section id="view-fission" class="view active">
+    <aside class="sidebar">
+      <div class="pane-head">
+        <strong style="font-size:13px;">飞书产品</strong>
+        <span class="badge b-ok" id="prod-count">0 个</span>
+      </div>
+      <div id="prod-list" class="scroll"><div class="empty">请先到「④ 系统设置」填写飞书和视频 API，然后点右侧「同步飞书并生成脚本」。</div></div>
+    </aside>
+    <main class="main">
+      <div class="card">
+        <div class="row">
+          <div class="row-l">
+            <span>每个产品裂变</span>
+            <input id="quick-fission-count" type="number" min="0" max="20" value="2" style="width:62px;background:var(--bg);border:1px solid var(--line);border-radius:6px;color:var(--text);padding:5px 8px;" />
+            <span class="muted">条脚本（同步时自动清洗商品图、裂变脚本并入队，原始参考脚本一并保留）</span>
+          </div>
+          <button id="sync-fission-btn" class="btn btn-primary" onclick="runSyncAndFission()">⚡ 同步飞书并生成脚本</button>
+        </div>
+      </div>
+      <div id="prod-detail" class="card">
+        <div class="empty">选择左侧产品，查看和管理它的脚本。</div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ② 视频生成队列 -->
+  <section id="view-queue" class="view">
+    <main class="main">
+      <div class="card">
+        <div class="row">
+          <div>
+            <strong>视频生成队列</strong>
+            <div class="muted" id="queue-status-text">等待启动…</div>
+          </div>
+          <div class="row-l">
+            <button id="pause-queue-btn" class="btn btn-sm" style="display:none;" onclick="toggleSeedancePause()">⏸ 暂停</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteSelectedQueueTasks()">🗑 移除勾选</button>
+            <button class="btn btn-primary" onclick="startSeedanceQueue()">▶ 开始生成视频</button>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:34px;"><input type="checkbox" title="全选/取消" onchange="toggleSelectAllQueue(this.checked)" /></th>
+              <th>任务与实时进度</th><th>模型与模式</th><th>状态</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="task-tbody"></tbody>
+        </table>
+      </div>
+    </main>
+  </section>
+
+  <!-- ③ 成片库与去穿模 -->
+  <section id="view-library" class="view">
+    <aside class="sidebar" style="width:390px;">
+      <div class="pane-head">
+        <strong style="font-size:13px;">成片列表</strong>
+        <span class="badge b-blue" id="lib-count">0 条</span>
+      </div>
+      <div style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line);">
+        <input id="lib-search" class="inline-sel" style="padding:7px 9px;" placeholder="搜索标题 / 脚本 / 备注…" oninput="renderLibrary(true)" />
+        <div class="row-l">
+          <select id="lib-filter" class="inline-sel" onchange="renderLibrary(true)">
+            <option value="all">全部成片</option><option value="need_fix">待去穿模</option><option value="fixed">已去穿模</option><option value="failed">去穿模异常</option>
+          </select>
+          <select id="lib-prod-filter" class="inline-sel" style="display:none;" onchange="renderLibrary(true)"><option value="all">全部产品</option></select>
+        </div>
+        <div class="row">
+          <label class="row-l" style="font-size:12px;"><input type="checkbox" onchange="libToggleAll(this.checked)" /> 全选</label>
+          <div class="row-l">
+            <button class="btn btn-accent btn-sm" onclick="runFixAll()">🛠 一键去穿模</button>
+            <details class="more-menu">
+              <summary>更多 ▾</summary>
+              <div class="more-pop">
+                <button class="menu-item" onclick="libBatchUpscale1080p()">✨ 勾选的剪映提画质 1080P</button>
+                <button class="menu-item" onclick="recoverHistory()">🔄 扫描找回本地视频</button>
+                <button class="menu-item" onclick="openDir('final')">📁 打开 1080P 终片文件夹</button>
+                <button class="menu-item" onclick="openDir('fixed')">📁 打开去穿模文件夹</button>
+                <button class="menu-item" onclick="openDir('raw')">📁 打开原片文件夹</button>
+                <button class="menu-item" onclick="libBatchClone()">📋 勾选的重新生成一条</button>
+                <button class="menu-item danger" onclick="libBatchDelete()">🗑 删除勾选的记录</button>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+      <div id="lib-list" class="scroll"><div class="empty">暂无成片</div></div>
+    </aside>
+    <main class="main">
+      <div id="lib-detail" class="card"><div class="empty">在左侧选择一条成片查看和管理。</div></div>
+    </main>
+  </section>
+
+  <!-- ④ 系统设置 -->
+  <section id="view-settings" class="view">
+    <main class="main">
+      <div class="card">
+        <div class="row">
+          <strong>本机环境</strong>
+          <span id="env-badges" class="row-l"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong>必填连接设置（飞书多维表格 & NBlol 视频 API）</strong>
+        <div class="form-grid">
+          <div class="field"><label>飞书 App ID</label><input data-key="feishu_app_id" /></div>
+          <div class="field"><label>飞书 App Secret</label><input data-key="feishu_app_secret" type="password" /></div>
+          <div class="field"><label>飞书多维表格链接（支持 /base/ 或 /wiki/）</label><input data-key="feishu_table_url" placeholder="https://xxx.feishu.cn/base/..." /></div>
+          <div class="field"><label>NBlol API Key</label><input data-key="nblol_api_key" type="password" /></div>
+          <div class="field"><label>NBlol API Base</label><input data-key="nblol_api_base" /></div>
+          <div class="field"><label>默认视频模型（可下拉选，也可直接输入新模型名）</label>
+            <input data-key="default_model" list="video-model-datalist" placeholder="例如：seedance 2.6" />
+            <datalist id="video-model-datalist"></datalist>
+          </div>
+          <div class="field"><label>默认分辨率（seedance 2.6 最低 720p，选 480p 会自动升级）</label><select data-key="default_resolution"><option>720p</option><option>1080p</option><option>4k</option><option>480p</option><option>2k</option></select></div>
+          <div class="field"><label>默认总时长（秒）</label><input data-key="default_duration" type="number" min="4" max="60" /></div>
+          <div class="field"><label>默认画面比例</label><select data-key="default_ratio"><option>9:16</option><option>16:9</option><option>1:1</option></select></div>
+          <div class="field"><label>轮询间隔（秒，最低 10）</label><input data-key="poll_interval_seconds" type="number" min="10" /></div>
+        </div>
+        <div class="field">
+          <label>可选视频模型清单（每行一个，保存后同步到生成队列下拉框）</label>
+          <textarea data-key="custom_models" rows="4" placeholder="seedance 2.6&#10;seedance 2.6 flash&#10;..."></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong>防穿模生成与去穿模规则（默认已是推荐配置）</strong>
+        <div class="muted">商品图自动清洗成纯净素材包 → 脚本拆成 5 秒单动作分镜 → 中高风险镜头先锁定静态首帧 → 逐镜穿模质检，只重抽坏镜头 → 自动拼接成片并放入「成片库」。</div>
+        <div class="form-grid">
+          <div class="field"><label>生成模式</label><select data-key="generation_mode"><option value="storyboard">高良率防穿模分镜模式（推荐）</option><option value="direct">单条直出模式（一次生成整条）</option></select></div>
+          <div class="field"><label>商品品类（影响物理防穿模规则）</label><select data-key="product_category"><option value="auto">全品类自动识别</option><option value="hard_gadget">硬质3C支架灯具</option><option value="bottle_cosmetic">美妆瓶罐液体</option><option value="soft_deformable">软质捏捏毛绒</option><option value="apparel">服装鞋帽穿戴</option><option value="appliance">桌面小家电</option></select></div>
+          <div class="field"><label>素材净化（去牛皮癣 / 合成手持比例图）</label><select data-key="enable_asset_purify"><option value="1">开启</option><option value="0">关闭（直接用原图）</option></select></div>
+          <div class="field"><label>首帧锁定（中高风险镜头先生成并质检首帧）</label><select data-key="enable_first_frame_lock"><option value="1">开启</option><option value="0">关闭</option></select></div>
+          <div class="field"><label>单镜头时长（秒，默认 4 秒最紧凑省钱）</label><input data-key="shot_duration" type="number" min="4" max="8" /></div>
+          <div class="field"><label>单镜头最大重抽次数</label><input data-key="shot_max_retries" type="number" min="0" max="5" /></div>
+          <div class="field"><label>批量裂变自动复用同商品零穿模好镜头</label><select data-key="enable_shot_pool_reuse"><option value="0">关闭（默认 · 每条分镜全部全新生成，零重复画面）</option><option value="1">开启（省 60% 费用 · 中后段自动复用母版池好镜头）</option></select></div>
+          <div class="field"><label>成片剪辑节奏（自动裁开场静止起势 + 音调不变微加速）</label><select data-key="video_pace_speed"><option value="1.25">1.25x TikTok 爽快节奏（推荐）</option><option value="1.35">1.35x 快切高密度节奏</option><option value="1.0">1.0x 原速（不加速）</option></select></div>
+          <div class="field"><label>参考视频动作复刻（高阶 · 仅限同款实拍参考视频）</label><select data-key="enable_ref_video_motion"><option value="0">关闭（默认 · 仅抽 12 帧供脚本/拆镜还原多次按压，零额外费用）</option><option value="1">开启（切 4s 无声片段喂给 Seedance 1:1 复刻手速，合并计费）</option></select></div>
+          <div class="field"><label>默认裂变数量（每产品）</label><input data-key="fission_count" type="number" min="0" max="20" /></div>
+          <div class="field"><label>同步时是否包含原始「参考脚本」</label><select data-key="include_original_script"><option value="1">是</option><option value="0">否（仅裂变脚本）</option></select></div>
+          <div class="field"><label>去穿模切除敏感度</label><select data-key="declip_min_severity"><option value="high">仅切除明确严重穿模（推荐，防误删）</option><option value="medium">严重 + 中度异常</option></select></div>
+          <div class="field"><label>成片自动送剪映画质增强并导出 1080P</label><select data-key="declip_auto_jianying_1080p"><option value="1">是（推荐 · 后台自动用剪映 MCP 提画质导 1080P，下载默认给 1080P）</option><option value="0">否（仅本地 FFmpeg，最快）</option></select></div>
+        </div>
+      </div>
+
+      <details class="fold-box" data-fold="adv-engine">
+        <summary>高级引擎与路径设置（默认使用本机 Antigravity，免配置，需要时再展开）</summary>
+        <div class="fold-body">
+          <div class="form-grid">
+            <div class="field"><label>脚本裂变引擎</label><select data-key="fission_engine"><option value="antigravity">Antigravity CLI (agy · 免 API Key)</option><option value="codex">Codex CLI (免 API Key)</option><option value="cloud_api">云端 OpenAI 兼容 API</option></select></div>
+            <div class="field"><label>去穿模质检引擎</label><select data-key="declip_engine"><option value="antigravity">Antigravity CLI (agy · 推荐)</option><option value="codex">Codex CLI</option><option value="cloud_api">云端视觉 API</option></select></div>
+            <div class="field"><label>云端 API Base URL（选云端引擎时填）</label><input data-key="cloud_api_base" placeholder="https://nblol.cc/v1" /></div>
+            <div class="field"><label>云端 API Key</label><input data-key="cloud_api_key" type="password" /></div>
+            <div class="field"><label>云端模型名</label><input data-key="cloud_api_model" placeholder="gpt-4o-mini" /></div>
+            <div class="field"><label>本地 Agent 模型覆盖（可选）</label><input data-key="agent_model" placeholder="留空使用默认模型" /></div>
+            <div class="field"><label>Antigravity CLI 路径（留空自动检测）</label><input data-key="antigravity_path" /></div>
+            <div class="field"><label>FFmpeg 路径（留空自动检测）</label><input data-key="ffmpeg_path" /></div>
+          </div>
+          <div class="field">
+            <label>剪映 1080P 画质增强指令（自动发送给本机剪映专业版）</label>
+            <textarea data-key="jianying_edit_prompt" rows="3"></textarea>
+          </div>
+          <div class="field">
+            <label>脚本裂变提示词指令模板（与参考脚本、参考图、参考视频关键帧一起发给大模型）</label>
+            <textarea data-key="fission_prompt_template" rows="8"></textarea>
+          </div>
+        </div>
+      </details>
+
+      <div><button class="btn btn-primary" onclick="saveSettings()">💾 保存全部设置</button></div>
+    </main>
+  </section>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const DEFAULT_MODELS = ['seedance 2.6','seedance 2.6 flash','seedance 2.5','pixverse v7','happywan','seedance2.5flash720p','seedance2.5flash480p','seedance 2.0 fast 720p','seedance 2.0 fast 480p','seedance 2.0 720p','seedance 2.0 480p'];
+    const CATEGORY_OPTIONS = [['auto','全品类自动识别'],['hard_gadget','硬质3C支架灯具'],['bottle_cosmetic','美妆瓶罐液体'],['soft_deformable','软质捏捏毛绒'],['apparel','服装鞋帽穿戴'],['appliance','桌面小家电']];
+    const ROLE_LABELS = { front:'正面', side_back:'侧背', detail:'细节', handheld_scale:'手持比例', active_state:'使用态' };
+    const RISK_LABELS = { low:'低风险', medium:'中风险·首帧锁定', high:'高风险·稳态改写' };
+    const ST_LABELS = { draft:'待生成', queued:'排队中', running:'生成中', failed:'失败', completed:'已完成' };
+    const expandedTaskIds = new Set();
+    const openFolds = new Set();
+    let settings = {};
+    let products = [];
+    let tasks = [];
+    let selectedProdId = null;
+    let editingScriptKey = null;
+    let seedanceQueueState = { paused: false, running_task_id: null };
+    let declipQueueState = { running_task_id: null };
+
+    // ---------- helpers ----------
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function highlightTags(text) {
+      return esc(text).replace(/@(?:图片|图)(\d+)/g, m => `<span class="tag">${m}</span>`);
+    }
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.style.display = 'block';
+      clearTimeout(window._t);
+      window._t = setTimeout(() => t.style.display = 'none', 3600);
+    }
+    function isEditing(containerId) {
+      const a = document.activeElement, el = document.getElementById(containerId);
+      return !!(a && el && el.contains(a) && ['INPUT','SELECT','TEXTAREA'].includes(a.tagName));
+    }
+    function hasOpenMenu(containerId) {
+      const el = document.getElementById(containerId);
+      return !!(el && el.querySelector('details.more-menu[open]'));
+    }
+    function foldOpen(key) { return openFolds.has(key) ? 'open' : ''; }
+    function getModelList() {
+      const raw = String(settings.custom_models || '').split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+      const list = raw.length ? [...raw] : [...DEFAULT_MODELS];
+      const def = (settings.default_model || '').trim();
+      if (def && !list.includes(def)) list.unshift(def);
+      return [...new Set(list)];
+    }
+    document.addEventListener('toggle', e => {
+      const d = e.target;
+      if (d && d.dataset && d.dataset.fold) { if (d.open) openFolds.add(d.dataset.fold); else openFolds.delete(d.dataset.fold); }
+    }, true);
+    document.addEventListener('click', e => {
+      document.querySelectorAll('details.more-menu[open]').forEach(d => {
+        if (!d.contains(e.target) || e.target.closest('.menu-item')) d.removeAttribute('open');
+      });
+    });
+    function go(id) {
+      document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === id));
+      document.getElementById('view-' + id).classList.add('active');
+      if (id === 'settings') loadSettings();
+      if (id === 'library') renderLibrary(true);
+    }
+
+    // ---------- settings ----------
+    async function loadSettings() {
+      const r = await fetch('/api/settings');
+      const d = await r.json();
+      settings = d.settings || {};
+      const env = d.env || {};
+      document.querySelectorAll('[data-key]').forEach(el => { el.value = settings[el.dataset.key] ?? ''; });
+      const dl = document.getElementById('video-model-datalist');
+      if (dl) dl.innerHTML = getModelList().map(m => `<option value="${esc(m)}"></option>`).join('');
+      const qc = document.getElementById('quick-fission-count');
+      if (qc && document.activeElement !== qc) qc.value = settings.fission_count || '2';
+      document.getElementById('env-badges').innerHTML = [
+        ['Antigravity (agy)', env.antigravity?.available],
+        ['Codex CLI', env.codex?.available],
+        ['FFmpeg', env.ffmpeg?.available],
+        ['云端 API', env.cloud_api?.available],
+      ].map(([name, ok]) => `<span class="badge ${ok ? 'b-ok' : 'b-muted'}">${name}: ${ok ? '就绪' : '未配置'}</span>`).join('');
+    }
+    async function saveSettings() {
+      const payload = {};
+      document.querySelectorAll('[data-key]').forEach(el => { payload[el.dataset.key] = el.value; });
+      const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+      if (r.ok) { toast('全部设置已保存'); loadSettings(); }
+    }
+
+    // ---------- main refresh ----------
+    function queueTaskList() { return tasks.filter(t => !t.archived && t.status !== 'completed'); }
+    function libTaskList() { return tasks.filter(t => t.archived || t.status === 'completed' || t.has_raw_file || t.has_fixed_file || t.has_final_file); }
+
+    async function loadAll() {
+      const [pr, tr] = await Promise.all([fetch('/api/products'), fetch('/api/tasks')]);
+      products = (await pr.json()).products || [];
+      const td = await tr.json();
+      tasks = td.tasks || [];
+      seedanceQueueState = td.seedance_queue || {};
+      declipQueueState = td.declip_queue || {};
+      if (!products.find(p => p.id === selectedProdId)) selectedProdId = products.length ? products[0].id : null;
+      document.getElementById('nav-queue-count').textContent = queueTaskList().length;
+      document.getElementById('nav-lib-count').textContent = libTaskList().length;
+      renderTopStatus();
+      renderProducts();
+      if (!isEditing('prod-detail') && !editingScriptKey && !hasOpenMenu('prod-detail')) renderProductDetail();
+      if (!isEditing('task-tbody') && !hasOpenMenu('task-tbody')) renderTasksTable();
+      renderLibrary(false);
+    }
+    function renderTopStatus() {
+      const pill = document.getElementById('top-status-pill');
+      const run = tasks.find(t => t.id === seedanceQueueState.running_task_id);
+      const fix = tasks.find(t => t.id === declipQueueState.running_task_id);
+      let text = '空闲就绪', cls = 'status-pill';
+      if (seedanceQueueState.paused) { text = '队列已暂停'; cls += ' paused'; }
+      else if (run) { text = `生成中：${run.title}${run.step_message ? '（' + run.step_message + '）' : ''}`; cls += ' busy'; }
+      else if (fix) { text = `去穿模中：${fix.title}`; cls += ' busy'; }
+      pill.textContent = text; pill.className = cls; pill.title = text;
+    }
+
+    // ---------- ① products & scripts ----------
+    function renderProducts() {
+      document.getElementById('prod-count').textContent = `${products.length} 个`;
+      const el = document.getElementById('prod-list');
+      if (!products.length) { el.innerHTML = '<div class="empty">暂无产品。先到「④ 系统设置」填好飞书与视频 API，再点「同步飞书并生成脚本」。</div>'; return; }
+      el.innerHTML = products.map(p => {
+        const imgs = (p.ref_images || []).slice(0, 5).map((im, i) =>
+          `<img class="thumb-img" src="/api/files/product-image/${p.id}/${i}" title="${esc(im.filename)}" />`).join('');
+        const n = (p.fission_scripts || []).length + ((p.ref_script || '').trim() ? 1 : 0);
+        return `<div class="prod-item ${p.id === selectedProdId ? 'active' : ''}" onclick="selectProduct(${p.id})">
+          <div class="row"><strong>${esc(p.product_name)}</strong><div class="row-l"><span class="badge ${n ? 'b-ok' : 'b-warn'}">${n ? n + ' 条脚本' : '待裂变'}</span><button class="x-btn" title="删除该产品" onclick="event.stopPropagation();deleteProduct(${p.id})">×</button></div></div>
+          <div class="muted">${esc(p.created_date || '')} · ${(p.ref_images || []).length} 张参考图${p.ref_video_name ? ' · 含参考视频' : ''}</div>
+          ${imgs ? `<div class="thumb-strip">${imgs}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+    function selectProduct(id) { selectedProdId = id; editingScriptKey = null; renderProducts(); renderProductDetail(); }
+
+    function scriptCardHtml(p, kind, idx, title, badge, text, angle, cls) {
+      const key = kind === 'original' ? `${p.id}:original` : (idx < 0 ? `${p.id}:new` : `${p.id}:fission:${idx}`);
+      const editing = editingScriptKey === key;
+      const acts = editing ? '' : `<div class="row-l">
+          <button class="btn btn-accent btn-sm" onclick="enqueueOneScript(${p.id}, '${kind}', ${idx})">入队</button>
+          <button class="btn btn-sm" onclick="startEditScript('${key}')">编辑</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteScriptCard(${p.id}, '${kind}', ${idx})">删除</button>
+        </div>`;
+      const body = editing
+        ? `${kind === 'fission' ? `<input id="script-edit-angle" class="inline-sel" style="padding:6px 8px;" placeholder="裂变角度简述" value="${esc(angle)}" />` : ''}
+           <textarea id="script-edit-ta" rows="10" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:8px;font-size:12px;">${esc(text)}</textarea>
+           <div class="row-l"><button class="btn btn-primary btn-sm" onclick="saveScriptCard(${p.id}, '${kind}', ${idx})">保存</button><button class="btn btn-sm" onclick="cancelEditScript()">取消</button></div>`
+        : `<div class="s-text">${highlightTags(text || '（空）')}</div>`;
+      return `<div class="s-card ${cls || ''}">
+        <div class="row"><div class="row-l"><strong>${esc(title)}</strong>${badge}</div>${acts}</div>
+        ${body}
+      </div>`;
+    }
+
+    function renderProductDetail() {
+      const p = products.find(x => x.id === selectedProdId);
+      const box = document.getElementById('prod-detail');
+      if (!p) { box.innerHTML = '<div class="empty">选择左侧产品，查看和管理它的脚本。</div>'; return; }
+      const fissions = p.fission_scripts || [];
+      const hasOrig = (p.ref_script || '').trim() !== '';
+      const total = fissions.length + (hasOrig ? 1 : 0);
+      const cards = [
+        (hasOrig || editingScriptKey === `${p.id}:original`)
+          ? scriptCardHtml(p, 'original', -1, '原始参考脚本', '<span class="badge b-muted">飞书母本</span>', p.ref_script || '', '', '') : '',
+        editingScriptKey === `${p.id}:new`
+          ? scriptCardHtml(p, 'fission', -1, '新增裂变脚本', '<span class="badge b-warn">编辑中</span>', '', '', 'fission') : '',
+        ...fissions.map((f, i) => scriptCardHtml(p, 'fission', i, f.slot || ('裂变脚本' + (i + 1)),
+          `<span class="badge b-ok">${esc(f.angle || '已裂变')}</span>`, f.script || '', f.angle || '', 'fission')),
+      ].join('');
+      const cleaned = p.cleaned_images || [];
+      const catOpts = CATEGORY_OPTIONS.map(([v, l]) => `<option value="${v}" ${(p.category || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('');
+      const cleanedCards = cleaned.map((c, i) => `
+        <div class="s-card" style="flex-direction:row;align-items:center;padding:8px;width:200px;">
+          <img class="thumb-img" style="width:52px;height:52px;" src="/api/files/cleaned-image/${p.id}/${i}?t=${encodeURIComponent(p.updated_at || '')}" />
+          <div><span class="tag">${esc(c.tag)}</span> <span class="badge b-blue">${esc(ROLE_LABELS[c.role] || c.role)}</span><div class="muted">${esc(c.state_label || '')}</div></div>
+        </div>`).join('');
+      const skuSummary = cleaned.length
+        ? `🧼 防穿模商品素材包：已就绪 ${cleaned.length} 张 — 点击展开查看或微调`
+        : '🧼 防穿模商品素材包：尚未清洗（生成视频时会自动清洗，也可展开手动触发）';
+      const poolCnt = Number(p.pool_shots_count || 0);
+      const poolBadge = settings.enable_shot_pool_reuse !== '0'
+        ? (poolCnt >= 4
+            ? ` <span class="badge b-ok">好镜头池已就绪（${poolCnt} 个 · 后续自动省 60% 费用）</span>`
+            : ` <span class="badge b-muted">好镜头池 ${poolCnt}/4（再跑 ${Math.ceil((4 - poolCnt) / 2)} 条自动复用）</span>`)
+        : '';
+      box.innerHTML = `
+        <div class="row">
+          <div><div class="row-l"><strong>${esc(p.product_name)}</strong>${poolBadge}</div><div class="muted">共 ${total} 条脚本${p.fission_message ? ' · ' + esc(p.fission_message) : ''}</div></div>
+          <div class="row-l">
+            <button class="btn btn-accent" onclick="enqueueProduct(${p.id}, true)">📥 全部送入生成队列</button>
+            <details class="more-menu">
+              <summary>更多 ▾</summary>
+              <div class="more-pop">
+                <button class="menu-item" onclick="fissionOneProduct(${p.id}, false)">✨ 按数量补齐裂变脚本</button>
+                <button class="menu-item" onclick="fissionOneProduct(${p.id}, true)">↻ 强制重新裂变全部</button>
+                <button class="menu-item" onclick="addScriptCard(${p.id}, 'fission')">＋ 手动新增脚本框</button>
+                ${hasOrig ? '' : `<button class="menu-item" onclick="addScriptCard(${p.id}, 'original')">＋ 恢复原始参考脚本</button>`}
+              </div>
+            </details>
+          </div>
+        </div>
+        <details class="fold-box" data-fold="sku-${p.id}" ${foldOpen('sku-' + p.id)}>
+          <summary>${esc(skuSummary)}</summary>
+          <div class="fold-body">
+            <div class="muted">${esc(p.clean_message || '把商品图整理成纯净单品图（去促销文字、中性灰底）并补一张真实尺寸手持图，减少穿模和产品变样。')}${p.physical_size_hint ? ' · 真实尺寸：' + esc(p.physical_size_hint) : ''}</div>
+            <div class="row-l">
+              <select class="inline-sel" onchange="setProductCategory(${p.id}, this.value)">${catOpts}</select>
+              <button class="btn btn-sm" id="clean-btn-${p.id}" onclick="cleanProductAssets(${p.id})">重新清洗商品图</button>
+            </div>
+            ${cleanedCards ? `<div class="row-l" style="align-items:stretch;">${cleanedCards}</div>` : ''}
+          </div>
+        </details>
+        <div class="script-grid">${cards || '<div class="empty">该产品还没有脚本。点右上角「更多」可手动新增，或回到上方点「同步飞书并生成脚本」。</div>'}</div>`;
+    }
+
+    function startEditScript(key) { editingScriptKey = key; renderProductDetail(); }
+    function cancelEditScript() { editingScriptKey = null; renderProductDetail(); }
+    function addScriptCard(pid, kind) { editingScriptKey = kind === 'original' ? `${pid}:original` : `${pid}:new`; renderProductDetail(); }
+    async function saveScriptCard(pid, kind, idx) {
+      const script = (document.getElementById('script-edit-ta').value || '').trim();
+      const angleEl = document.getElementById('script-edit-angle');
+      if (!script) { toast('脚本内容不能为空'); return; }
+      const r = await fetch(`/api/products/${pid}/scripts`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind, index: idx, script, angle: angleEl ? angleEl.value : '' }) });
+      const d = await r.json();
+      if (!r.ok) { toast('保存失败：' + (d.detail || '')); return; }
+      editingScriptKey = null; toast('脚本已保存');
+      await loadAll(); renderProductDetail();
+    }
+    async function deleteScriptCard(pid, kind, idx) {
+      if (!confirm('确定删除该脚本？（尚未生成的对应队列任务会一并移除，已生成的成片不受影响）')) return;
+      const r = await fetch(`/api/products/${pid}/scripts?kind=${kind}&index=${idx}`, { method: 'DELETE' });
+      const d = await r.json();
+      if (!r.ok) { toast('删除失败：' + (d.detail || '')); return; }
+      editingScriptKey = null; toast('已删除脚本');
+      await loadAll(); renderProductDetail();
+    }
+    async function enqueueOneScript(pid, kind, idx) {
+      const r = await fetch(`/api/products/${pid}/scripts/enqueue`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind, index: idx }) });
+      const d = await r.json();
+      if (!r.ok) { toast('入队失败：' + (d.detail || '')); return; }
+      toast(`已加入生成队列：${d.task.title}（到「② 视频生成队列」点开始）`);
+      loadAll();
+    }
+    async function enqueueProduct(pid, forceNew) {
+      const r = await fetch(`/api/products/${pid}/enqueue`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ force_new: !!forceNew }) });
+      const d = await r.json();
+      toast(`已把 ${d.tasks_synced} 条脚本送入生成队列`);
+      await loadAll(); go('queue');
+    }
+    async function deleteProduct(pid) {
+      if (!confirm('确定删除该产品？其未生成的队列任务会被移除，已生成的成片保留。\n注意：再次同步飞书时，若该产品仍在飞书表格里，会被重新同步回来。')) return;
+      await fetch(`/api/products/${pid}`, { method: 'DELETE' });
+      if (selectedProdId === pid) selectedProdId = null;
+      editingScriptKey = null; toast('已删除产品');
+      await loadAll(); renderProductDetail();
+    }
+    async function cleanProductAssets(pid) {
+      const btn = document.getElementById('clean-btn-' + pid);
+      if (btn) btn.disabled = true;
+      toast('正在清洗商品图（约 1~3 分钟）…');
+      try {
+        const r = await fetch(`/api/products/${pid}/clean-assets`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{"force":true}' });
+        const d = await r.json();
+        toast(r.ok ? (d.product.clean_message || '素材包已更新') : '清洗失败：' + (d.detail || ''));
+      } finally { if (btn) btn.disabled = false; await loadAll(); renderProductDetail(); }
+    }
+    async function setProductCategory(pid, cat) {
+      await fetch(`/api/products/${pid}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ category: cat }) });
+      toast('已设置品类'); loadAll();
+    }
+    async function runSyncAndFission() {
+      const count = parseInt(document.getElementById('quick-fission-count').value || '2', 10);
+      const btn = document.getElementById('sync-fission-btn');
+      btn.disabled = true;
+      toast('正在同步飞书、清洗商品图并裂变脚本，请稍候…');
+      try {
+        const r = await fetch('/api/feishu/sync-fission', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ run_fission: true, auto_enqueue: true, fission_count: count, fission_engine: settings.fission_engine || 'antigravity' }),
+        });
+        const d = await r.json();
+        if (!r.ok) { toast('失败：' + (d.detail || '请检查飞书和引擎设置')); return; }
+        toast(`同步完成：${d.synced_products} 个产品，新裂变 ${d.fissioned_count} 条，已入队 ${d.tasks_count} 条`);
+        await loadAll();
+      } finally { btn.disabled = false; }
+    }
+    async function fissionOneProduct(pid, overwrite) {
+      const count = parseInt(document.getElementById('quick-fission-count').value || '2', 10);
+      toast('正在为该产品裂变脚本…');
+      const r = await fetch(`/api/products/${pid}/fission`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ fission_count: count, overwrite, fission_engine: settings.fission_engine || 'antigravity' }),
+      });
+      const d = await r.json();
+      if (!r.ok) { toast('裂变失败：' + (d.detail || '')); return; }
+      toast(`裂变完成，已同步 ${d.tasks_synced} 条任务`);
+      await loadAll(); renderProductDetail();
+    }
+
+    // ---------- ② queue ----------
+    function renderTasksTable() {
+      const list = queueTaskList();
+      const paused = !!seedanceQueueState.paused;
+      const busy = !!seedanceQueueState.running_task_id;
+      const run = tasks.find(t => t.id === seedanceQueueState.running_task_id);
+      document.getElementById('queue-status-text').textContent = paused
+        ? '队列已暂停，点「开始生成视频」继续'
+        : (run ? `正在生成：${run.title}（${run.step_message || ''}）` : `待生成 ${list.length} 条 · 生成完成后自动进入「③ 成片库」`);
+      const pb = document.getElementById('pause-queue-btn');
+      pb.style.display = (busy || paused) ? '' : 'none';
+      pb.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+
+      const tbody = document.getElementById('task-tbody');
+      if (!list.length) { tbody.innerHTML = '<tr><td colspan="5" class="empty">队列是空的。到「① 飞书同步与脚本」把脚本送入队列；已生成的视频在「③ 成片库」。</td></tr>'; return; }
+      tbody.innerHTML = list.map(t => {
+        const stCls = t.status === 'failed' ? 'b-err' : t.status === 'running' ? 'b-blue' : t.status === 'queued' ? 'b-warn' : 'b-muted';
+        return `<tr>
+          <td><input type="checkbox" ${t.selected ? 'checked' : ''} onchange="patchTask(${t.id}, {selected: this.checked ? 1 : 0})" /></td>
+          <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.status === 'failed' ? ('失败：' + (t.error_message || '')) : (t.step_message || ''))}</div></td>
+          <td>
+            <div class="row-l">
+              <select class="inline-sel" onchange="onModelChange(${t.id}, this.value, '${esc(t.resolution)}')">
+                ${[...new Set([t.model, ...getModelList()].filter(Boolean))].map(m => `<option value="${esc(m)}" ${t.model === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+              </select>
+              <select class="inline-sel" onchange="patchTask(${t.id}, {resolution: this.value})">
+                ${['480p','720p','1080p','2k','4k'].map(r => `<option ${t.resolution === r ? 'selected' : ''}>${r}</option>`).join('')}
+              </select>
+              <select class="inline-sel" onchange="patchTask(${t.id}, {generation_mode: this.value})">
+                <option value="storyboard" ${t.generation_mode !== 'direct' ? 'selected' : ''}>分镜防穿模</option>
+                <option value="direct" ${t.generation_mode === 'direct' ? 'selected' : ''}>单条直出</option>
+              </select>
+            </div>
+          </td>
+          <td><span class="badge ${stCls}">${esc(ST_LABELS[t.status] || t.status)}</span></td>
+          <td>
+            <div class="row-l">
+              ${t.status === 'running' ? '' : `<button class="btn btn-sm" onclick="startOneTask(${t.id})">生成</button>`}
+              ${t.generation_mode !== 'direct' ? `<button class="btn btn-sm" onclick="toggleShots(${t.id})">分镜 ${expandedTaskIds.has(t.id) ? '▴' : '▾'}</button>` : ''}
+              <button class="btn btn-sm" onclick="deleteTask(${t.id})">移除</button>
+            </div>
+          </td>
+        </tr>${expandedTaskIds.has(t.id) ? shotsRow(t, 5) : ''}`;
+      }).join('');
+    }
+
+    function shotCardsHtml(t) {
+      const shots = t.shots || [];
+      const maxRetry = parseInt(settings.shot_max_retries || '3', 10);
+      const qaLabel = { pass:'质检通过', trimmed:'精剪通过', reused:'复用好镜头', retrying:'重抽中', warn_kept:'仍有风险', pending:'待生成' };
+      const qaCls = { pass:'b-ok', trimmed:'b-ok', reused:'b-ok', retrying:'b-warn', warn_kept:'b-err', pending:'b-muted' };
+      return shots.map(s => {
+        const bound = (s.bound_images || []).map(b => `<span class="tag">${esc(b.tag)}</span>`).join(' ');
+        const ffOk = s.first_frame_path && s.first_frame_status === 'locked';
+        const vidKind = s.clean_shot_path ? 'clean' : (s.raw_shot_path ? 'raw' : '');
+        return `<div class="s-card" style="min-width:230px;max-width:260px;">
+          <strong>#${s.shot_index} ${esc(s.shot_role || '')} (${s.duration}s)</strong>
+          <div class="row-l">
+            <span class="badge b-blue">${esc(RISK_LABELS[s.risk_level] || s.risk_level)}</span>
+            <span class="badge ${qaCls[s.qa_status] || 'b-muted'}">${esc(s.status === 'completed' ? (qaLabel[s.qa_status] || s.qa_status) : (ST_LABELS[s.status] || s.status))}</span>
+            <span class="badge b-muted">重试 ${s.retry_count || 0}/${maxRetry}</span>
+          </div>
+          <div>${bound}</div>
+          ${ffOk ? `<img class="thumb-img" style="width:100%;height:110px;object-fit:contain;" src="/api/files/shot/first_frame/${s.id}?t=${encodeURIComponent(s.updated_at || '')}" />` : ''}
+          ${vidKind ? `<video src="/api/files/shot/${vidKind}/${s.id}" controls preload="none" style="width:100%;height:140px;background:#04060a;border-radius:6px;"></video>` : ''}
+          <div class="muted">${esc(s.qa_reason || s.error_message || '')}</div>
+          <div class="row-l">
+            <button class="btn btn-accent btn-sm" onclick="retryOneShot(${s.id})">重抽此镜</button>
+            <details class="more-menu"><summary>更多 ▾</summary><div class="more-pop">
+              <button class="menu-item" onclick="regenFirstFrame(${s.id})">🖼 重新生成首帧</button>
+              <button class="menu-item danger" onclick="deleteOneShot(${s.id})">🗑 删除此镜</button>
+            </div></details>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    function shotsRow(t, cols) {
+      const cards = shotCardsHtml(t);
+      return `<tr><td colspan="${cols}" style="background:var(--surface-2);">
+        ${cards ? `<div class="row-l" style="align-items:stretch;overflow-x:auto;flex-wrap:nowrap;">${cards}</div>`
+          : `<div class="row-l"><span class="muted">点「开始生成视频」后会自动拆成 5 秒防穿模分镜。</span><button class="btn btn-sm" onclick="planShots(${t.id})">提前预览拆镜</button></div>`}
+      </td></tr>`;
+    }
+    function toggleShots(id) { if (expandedTaskIds.has(id)) expandedTaskIds.delete(id); else expandedTaskIds.add(id); renderTasksTable(); }
+    async function onModelChange(id, model, res) {
+      const payload = { model };
+      if (/^seedance 2\.6/i.test(model) && !['720p','1080p','4k'].includes(res)) payload.resolution = '720p';
+      await patchTask(id, payload);
+    }
+    async function patchTask(id, payload) {
+      await fetch(`/api/tasks/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+      loadAll();
+    }
+    async function deleteTask(id) {
+      if (!confirm('确定把该任务从队列移除？（已生成的视频文件不受影响）')) return;
+      await fetch(`/api/tasks/${id}`, { method: 'DELETE' });
+      loadAll();
+    }
+    async function startSeedanceQueue() {
+      const r = await fetch('/api/queue/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+      const d = await r.json();
+      toast(d.enqueued ? `已开始：${d.enqueued} 条任务排队生成` : '队列里没有可生成的任务（请先勾选，或到①送入脚本）');
+      loadAll();
+    }
+    async function startOneTask(id) {
+      await fetch('/api/queue/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ task_ids: [id] }) });
+      toast('已加入生成队列'); loadAll();
+    }
+    async function toggleSeedancePause() {
+      await fetch(seedanceQueueState.paused ? '/api/queue/resume' : '/api/queue/pause', { method: 'POST' });
+      loadAll();
+    }
+    async function toggleSelectAllQueue(on) {
+      const ids = queueTaskList().map(t => t.id);
+      await Promise.all(ids.map(id => fetch(`/api/tasks/${id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ selected: on ? 1 : 0 }) })));
+      loadAll();
+    }
+    async function deleteSelectedQueueTasks() {
+      const picked = queueTaskList().filter(t => t.selected && t.status !== 'running');
+      if (!picked.length) { toast('请先勾选要移除的任务'); return; }
+      if (!confirm(`确定把勾选的 ${picked.length} 条任务从队列移除？`)) return;
+      await batchTasks('delete', picked.map(t => t.id), { delete_files: false });
+    }
+    async function planShots(id) {
+      toast('正在拆分分镜…');
+      const r = await fetch(`/api/tasks/${id}/plan-shots`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{"force":true}' });
+      const d = await r.json();
+      toast(r.ok ? `已拆分 ${d.shots.length} 个分镜` : '拆分失败：' + (d.detail || ''));
+      loadAll();
+    }
+    async function retryOneShot(id) {
+      await fetch(`/api/shots/${id}/retry`, { method: 'POST' });
+      toast('已加入队列：只重抽该镜头，并自动重新拼接'); loadAll();
+    }
+    async function regenFirstFrame(id) {
+      toast('正在重生首帧（约 30~90 秒）…');
+      const r = await fetch(`/api/shots/${id}/regen-first-frame`, { method: 'POST' });
+      const d = await r.json();
+      toast(r.ok ? '首帧已更新' : '失败：' + (d.detail || '')); loadAll();
+    }
+    async function deleteOneShot(id) {
+      if (!confirm('确定删除该分镜？其余分镜会自动重新编号。')) return;
+      await fetch(`/api/shots/${id}`, { method: 'DELETE' });
+      toast('已删除分镜'); loadAll();
+    }
+
+    // ---------- ③ library ----------
+    let libSelectedId = null;
+    const libChecked = new Set();
+    const libKind = {};
+    let lastLibKey = '';
+    let lastLibProdKey = '';
+
+    function fixInfo(t) {
+      const us = t.upscale_status;
+      if (us === 'running' || us === 'queued') return ['剪映1080P中', 'b-blue'];
+      if (us === 'done' && t.has_final_file) return [`1080P${t.final_video_dims ? ' ' + t.final_video_dims : ''}`, 'b-ok'];
+      if (us === 'failed') return ['1080P失败', 'b-warn'];
+      const s = t.fix_status;
+      if (s === 'done') return ['已去穿模', 'b-ok'];
+      if (s === 'queued' || s === 'running') return ['去穿模中', 'b-blue'];
+      if (s === 'failed' || s === 'aborted') return ['去穿模异常', 'b-err'];
+      return ['待去穿模', 'b-warn'];
+    }
+    function libFiltered() {
+      const q = (document.getElementById('lib-search').value || '').trim().toLowerCase();
+      const f = document.getElementById('lib-filter').value;
+      const pf = document.getElementById('lib-prod-filter').value;
+      return libTaskList().filter(t => {
+        const s = t.fix_status;
+        if (f === 'need_fix' && (s === 'done' || s === 'queued' || s === 'running')) return false;
+        if (f === 'fixed' && s !== 'done') return false;
+        if (f === 'failed' && s !== 'failed' && s !== 'aborted') return false;
+        if (pf !== 'all' && String(t.product_id) !== pf) return false;
+        if (q && !`${t.title} ${t.prompt} ${t.note || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+    function isTrue1080pFinal(t) {
+      return Boolean(t.has_final_file && t.final_video_path && (t.upscale_status === 'done' || (t.final_video_path !== t.fixed_video_path && t.final_video_path !== t.raw_video_path)));
+    }
+    function libVersions(t) {
+      const v = [];
+      const seen = new Set();
+      const add = (kind, label, has, path) => { if (has && path && !seen.has(path)) { seen.add(path); v.push({ kind, label }); } };
+      if (isTrue1080pFinal(t)) {
+        add('final', `🎬 剪映 1080P${t.final_video_dims ? ' (' + t.final_video_dims + ')' : ''}`, t.has_final_file, t.final_video_path);
+      }
+      add('fixed', '✨ 去穿模成片', t.has_fixed_file, t.fixed_video_path);
+      add('raw', '🎞 原始原片', t.has_raw_file, t.raw_video_path);
+      return v;
+    }
+    function renderLibrary(force) {
+      const all = libTaskList();
+      document.getElementById('lib-count').textContent = `${all.length} 条`;
+      const pkey = products.map(p => p.id).join(',');
+      const psel = document.getElementById('lib-prod-filter');
+      if (pkey !== lastLibProdKey) {
+        const cur = psel.value;
+        psel.innerHTML = '<option value="all">全部产品</option>' + products.map(p => `<option value="${p.id}">${esc(p.product_name)}</option>`).join('');
+        psel.value = [...psel.options].some(o => o.value === cur) ? cur : 'all';
+        lastLibProdKey = pkey;
+      }
+      psel.style.display = products.length > 1 ? '' : 'none';
+      const list = libFiltered();
+      if (!list.find(t => t.id === libSelectedId)) libSelectedId = list.length ? list[0].id : null;
+      document.getElementById('lib-list').innerHTML = list.length ? list.map(t => {
+        const [fl, fc] = fixInfo(t);
+        return `<div class="prod-item ${t.id === libSelectedId ? 'active' : ''}" onclick="libSelect(${t.id})">
+          <div class="row">
+            <label class="row-l" onclick="event.stopPropagation()"><input type="checkbox" ${libChecked.has(t.id) ? 'checked' : ''} onchange="libCheck(${t.id}, this.checked)" /></label>
+            <strong style="font-size:12.5px;flex:1;">${esc(t.title)}</strong>
+            <span class="badge ${fc}">${fl}</span>
+          </div>
+          <div class="muted">${esc(t.created_at || '')} · ${esc(t.model)} ${esc(t.resolution)} · ${t.generation_mode === 'storyboard' ? '分镜' : '直出'}${t.has_raw_file || t.has_fixed_file || t.has_final_file ? '' : ' · ⚠ 无本地视频'}${t.note ? ' · ' + esc(t.note) : ''}</div>
+        </div>`;
+      }).join('') : '<div class="empty">没有符合条件的成片。若记录丢失，点「更多 ▾ → 扫描找回本地视频」。</div>';
+      renderLibDetail(force);
+    }
+    function renderLibDetail(force) {
+      const t = tasks.find(x => x.id === libSelectedId);
+      const box = document.getElementById('lib-detail');
+      if (!t) { box.innerHTML = '<div class="empty">在左侧选择一条成片查看和管理。</div>'; lastLibKey = ''; return; }
+      const versions = libVersions(t);
+      const kind = (versions.find(v => v.kind === libKind[t.id]) || versions[0] || {}).kind || '';
+      const key = JSON.stringify([t.id, t.updated_at, t.status, t.fix_status, t.upscale_status, t.upscale_message, t.final_video_dims, t.archived, t.note, kind, versions.length, (t.shots || []).map(s => s.updated_at)]);
+      if (!force) {
+        if (key === lastLibKey) return;
+        if (isEditing('lib-detail') || hasOpenMenu('lib-detail')) return;
+        if ([...box.querySelectorAll('video')].some(v => !v.paused)) return;
+      }
+      lastLibKey = key;
+      const [fl, fc] = fixInfo(t);
+      const pills = versions.length > 1
+        ? `<div class="row-l">${versions.map(v => `<button class="btn btn-sm ${v.kind === kind ? 'btn-primary' : ''}" onclick="libSetKind(${t.id}, '${v.kind}')">${v.label}</button>`).join('')}</div>` : '<span></span>';
+      const player = kind
+        ? `<video class="video-el" style="height:400px;" src="/api/files/video/${kind}/${t.id}?v=${encodeURIComponent(t.updated_at || '')}" controls preload="metadata"></video>`
+        : '<div class="empty" style="height:200px;display:grid;place-items:center;">该任务没有本地视频文件（可在左侧「更多 → 扫描找回本地视频」）</div>';
+
+      // before/after compare fold
+      const rawV = versions.find(v => v.kind === 'raw');
+      const fixV = versions.find(v => v.kind !== 'raw');
+      let compare = '';
+      if ((rawV && fixV) || (t.bad_segments || []).length) {
+        const dur = Math.max(1, Number(t.video_duration || t.duration || 15));
+        const bads = t.bad_segments || [];
+        const bars = bads.map(b => {
+          const left = Math.max(0, Math.min(100, (b.start / dur) * 100));
+          const width = Math.max(2, Math.min(100 - left, ((b.end - b.start) / dur) * 100));
+          return `<div class="bad-seg" style="left:${left}%;width:${width}%" title="${b.start.toFixed(2)}s-${b.end.toFixed(2)}s ${esc(b.reason)}"></div>`;
+        }).join('');
+        const list = bads.length ? bads.map(b => `• ${b.start.toFixed(2)}s – ${b.end.toFixed(2)}s：${esc(b.reason)}`).join('<br>') : '没有检出需要切除的片段。';
+        compare = `<details class="fold-box" data-fold="cmp-${t.id}" ${foldOpen('cmp-' + t.id)}>
+          <summary>👁 去穿模前后对比与穿模时间轴</summary>
+          <div class="fold-body">
+            <div class="compare-grid">
+              <div class="video-box"><strong>原片 (${dur.toFixed(1)}s)</strong>
+                ${rawV ? `<video class="video-el" src="/api/files/video/raw/${t.id}" controls preload="none"></video>` : ''}
+                <div class="timeline-bar">${bars}</div><div class="muted">${list}</div></div>
+              <div class="video-box"><strong>去穿模后${t.removed_seconds > 0 ? '（已切 -' + t.removed_seconds.toFixed(2) + 's）' : ''}</strong>
+                ${fixV ? `<video class="video-el" src="/api/files/video/${fixV.kind}/${t.id}" controls preload="none"></video><div class="timeline-bar"><div class="good-seg"></div></div>` : ''}</div>
+            </div>
+          </div></details>`;
+      }
+      const shotCards = shotCardsHtml(t);
+      const shotsFold = shotCards ? `<details class="fold-box" data-fold="shots-${t.id}" ${foldOpen('shots-' + t.id)}>
+          <summary>🎬 分镜明细（共 ${(t.shots || []).length} 镜 · 可单镜重抽）</summary>
+          <div class="fold-body"><div class="row-l" style="align-items:stretch;overflow-x:auto;flex-wrap:nowrap;">${shotCards}</div></div></details>` : '';
+      const editFold = `<details class="fold-box" data-fold="edit-${t.id}" ${foldOpen('edit-' + t.id)}>
+          <summary>📝 标题、备注与完整脚本</summary>
+          <div class="fold-body">
+            <div class="form-grid">
+              <div class="field"><label>任务标题</label><input id="lib-edit-title" value="${esc(t.title)}" /></div>
+              <div class="field"><label>备注 / 标签（如：爆款母版、可投流）</label><input id="lib-edit-note" value="${esc(t.note || '')}" /></div>
+            </div>
+            <div class="field"><label>完整提示词脚本</label><textarea id="lib-edit-prompt" rows="10">${esc(t.prompt || '')}</textarea></div>
+            <div class="row-l"><button class="btn btn-primary btn-sm" onclick="saveLibMeta(${t.id})">保存修改</button><button class="btn btn-sm" onclick="copyLibPrompt()">复制脚本</button></div>
+          </div></details>`;
+      box.innerHTML = `
+        <div class="row">
+          <div><strong>${esc(t.title)}</strong>
+            <div class="muted">${esc(t.created_at || '')} · ${esc(t.model)} ${esc(t.resolution)} ${t.duration}s ${esc(t.ratio)} · <span class="badge ${fc}">${fl}</span></div></div>
+          <div class="row-l">
+            ${kind ? `<a class="btn btn-primary btn-sm" href="/api/files/video/${kind}/${t.id}?download=1">⬇ ${kind === 'final' ? '下载 1080P 成片' : '下载视频'}</a>` : ''}
+            <button class="btn btn-sm" onclick="cloneTask(${t.id}, false)">📋 重新生成一条</button>
+            ${t.has_raw_file ? `<button class="btn btn-accent btn-sm" onclick="fixOneTask(${t.id})">🛠 去穿模修复</button>` : ''}
+            <details class="more-menu"><summary>更多 ▾</summary><div class="more-pop">
+              ${(t.has_fixed_file || t.has_raw_file) ? `<button class="menu-item" onclick="upscaleOneTask(${t.id})">✨ 剪映提画质到 1080P</button>` : ''}
+              ${kind ? `<button class="menu-item" onclick="revealTaskFile(${t.id}, '${kind}')">📂 在文件夹中定位</button>` : ''}
+              <button class="menu-item danger" onclick="deleteTaskWithMode(${t.id}, false)">🗑 删除记录（保留本地视频）</button>
+              <button class="menu-item danger" onclick="deleteTaskWithMode(${t.id}, true)">🔥 彻底删除（含本地视频）</button>
+            </div></details>
+          </div>
+        </div>
+        <div class="video-box">
+          ${pills}
+          ${player}
+          <div class="muted">${esc(t.upscale_message || t.fix_message || t.step_message || '')}</div>
+        </div>
+        ${compare}${shotsFold}${editFold}`;
+    }
+    function libSelect(id) { libSelectedId = id; renderLibrary(true); }
+    function libSetKind(id, k) { libKind[id] = k; renderLibDetail(true); }
+    function libCheck(id, on) { if (on) libChecked.add(id); else libChecked.delete(id); }
+    function libToggleAll(on) { libFiltered().forEach(t => on ? libChecked.add(t.id) : libChecked.delete(t.id)); renderLibrary(true); }
+    async function saveLibMeta(id) {
+      await patchTask(id, {
+        title: document.getElementById('lib-edit-title').value,
+        note: document.getElementById('lib-edit-note').value,
+        prompt: document.getElementById('lib-edit-prompt').value,
+      });
+      toast('已保存');
+    }
+    function copyLibPrompt() {
+      navigator.clipboard.writeText(document.getElementById('lib-edit-prompt').value).then(() => toast('脚本已复制'), () => toast('复制失败'));
+    }
+    async function runFixAll() {
+      const r = await fetch('/api/fix/all', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+      const d = await r.json();
+      toast(d.queued ? `已开始：${d.queued} 条视频排队去穿模` : '没有需要去穿模的视频（都已处理过）');
+      go('library'); loadAll();
+    }
+    async function fixOneTask(id) {
+      await fetch('/api/fix/all', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ task_ids: [id] }) });
+      toast('已加入去穿模队列，稍后刷新查看结果'); loadAll();
+    }
+    async function upscaleOneTask(id) {
+      const r = await fetch('/api/upscale/jianying', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ task_ids: [id], force: true }) });
+      const d = await r.json();
+      toast(d.queued ? '已加入剪映 1080P 画质增强队列（本机剪映将自动处理并导出）' : '未找到可增强的本地视频');
+      loadAll();
+    }
+    async function libBatchUpscale1080p() {
+      const ids = [...libChecked];
+      if (!ids.length) { toast('请先在左侧勾选成片'); return; }
+      const r = await fetch('/api/upscale/jianying', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ task_ids: ids, force: true }) });
+      const d = await r.json();
+      libChecked.clear();
+      toast(d.queued ? `已将 ${d.queued} 条成片加入剪映 1080P 队列（后台串行处理）` : '勾选的记录无本地视频');
+      await loadAll(); renderLibrary(true);
+    }
+    async function cloneTask(id, autoQueue) {
+      const r = await fetch(`/api/tasks/${id}/clone`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ use_latest_assets: true, auto_queue: !!autoQueue }) });
+      const d = await r.json();
+      if (!r.ok) { toast('复制失败：' + (d.detail || '')); return null; }
+      toast('已复制为新任务，到「② 视频生成队列」点开始即可（原成片不受影响）');
+      await loadAll(); go('queue');
+      return d.task;
+    }
+    async function libBatchClone() {
+      const ids = [...libChecked];
+      if (!ids.length) { toast('请先在左侧勾选成片'); return; }
+      for (const id of ids) await fetch(`/api/tasks/${id}/clone`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ use_latest_assets: true }) });
+      libChecked.clear();
+      toast(`已复制 ${ids.length} 条到生成队列`); await loadAll(); go('queue');
+    }
+    async function libBatchDelete() {
+      const ids = [...libChecked];
+      if (!ids.length) { toast('请先在左侧勾选成片'); return; }
+      if (!confirm(`确定删除勾选的 ${ids.length} 条记录？`)) return;
+      const delFiles = confirm('是否同时删除这些成片的本地视频文件？\n「确定」= 一起删除（不可恢复）；「取消」= 只删记录、保留文件。');
+      libChecked.clear();
+      await batchTasks('delete', ids, { delete_files: delFiles });
+    }
+    async function batchTasks(action, ids, extra) {
+      const r = await fetch('/api/tasks/batch', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action, task_ids: ids, ...(extra || {}) }) });
+      const d = await r.json();
+      toast(r.ok ? `已处理 ${d.affected} 条` : '操作失败：' + (d.detail || ''));
+      await loadAll(); renderLibrary(true);
+    }
+    async function deleteTaskWithMode(id, delFiles) {
+      const msg = delFiles ? '确定删除该记录并同时删除本地视频文件？不可恢复。' : '确定删除该记录？本地视频文件会保留（可用「扫描找回本地视频」找回）。';
+      if (!confirm(msg)) return;
+      await fetch(`/api/tasks/${id}?delete_files=${delFiles ? 'true' : 'false'}`, { method: 'DELETE' });
+      toast('已删除'); await loadAll(); renderLibrary(true);
+    }
+    async function recoverHistory() {
+      toast('正在扫描备份库与本地视频…');
+      const r = await fetch('/api/history/recover', { method: 'POST' });
+      const d = await r.json();
+      toast(r.ok ? `已找回 ${d.total_recovered} 条（备份库 ${d.recovered_from_backup}，本地扫描 ${d.recovered_from_disk}）` : '找回失败');
+      await loadAll(); renderLibrary(true);
+    }
+    async function revealTaskFile(id, kind) {
+      const r = await fetch(`/api/tasks/${id}/reveal-file`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ kind }) });
+      if (!r.ok) toast('未找到本地视频文件');
+    }
+    async function openDir(which) {
+      await fetch('/api/open-dir', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ which }) });
+    }
+
+    loadSettings();
+    loadAll();
+    setInterval(loadAll, 4500);
+  </script>
+</body>
+</html>
