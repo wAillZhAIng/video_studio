@@ -381,12 +381,12 @@ def polish_and_export_with_jianying(
             "attachments": [{"name": video_path.name, "path": str(video_path.resolve())}],
         }
         data: dict[str, Any] = {}
-        for busy_try in range(1, 13):
+        for busy_try in range(1, 37):
             data = session.call_tool("create_and_submit_task", submit_args)
             data = _resolve_project_switch(session, data, conv_id=conv_id, submit_args=submit_args)
             raw_err = str(data.get("error") or data.get("message") or data.get("code") or "")
             if "editor_task_busy" in raw_err:
-                report(f"剪映当前有任务正在执行，等待空闲后自动继续（{busy_try}/12）…")
+                report(f"剪映当前有任务正在执行，等待空闲后自动继续（{busy_try}/36）…")
                 time.sleep(10.0)
                 continue
             break
