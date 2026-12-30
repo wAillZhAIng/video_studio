@@ -61,7 +61,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "declip_min_severity": "high",
     "declip_auto_jianying_1080p": "1",
     "jianying_export_resolution": "1080P",
-    "jianying_edit_prompt": "请对该视频开启画质增强与清晰度提升（智能超分、轻微去噪和细节锐化），保持原画面构图、时长、镜头节奏与声音完全不变，不要裁切、不要添加任何字幕、花字、贴纸、特效或转场，处理完成后准备导出 1080P 高清成片。",
+    "jianying_edit_prompt": "仅将附件视频加入主轨道，不要做任何分析、调色、特效、字幕或多余检查，直接结束。",
     # 三引擎凭证与路径
     "antigravity_path": "",
     "codex_path": "",
@@ -90,6 +90,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "migration_v3_history_recover": "0",
     "migration_v4_fast_pacing": "0",
     "migration_v5_auto_jianying_1080p": "0",
+    "migration_v6_jianying_lean_prompt": "0",
     "default_duration": "15",
     "default_ratio": "9:16",
     "poll_interval_seconds": "10",
@@ -182,6 +183,23 @@ def _migrate_v5_auto_jianying_1080p(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "INSERT INTO settings (key, value) VALUES ('migration_v5_auto_jianying_1080p', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'"
+    )
+
+
+def _migrate_v6_jianying_lean_prompt(conn: sqlite3.Connection) -> None:
+    row = conn.execute("SELECT value FROM settings WHERE key = 'migration_v6_jianying_lean_prompt'").fetchone()
+    if row and row[0] == "1":
+        return
+    cur = conn.execute("SELECT value FROM settings WHERE key = 'jianying_edit_prompt'").fetchone()
+    if not cur or "智能超分" in str(cur[0]) or "智能调色" in str(cur[0]):
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('jianying_edit_prompt', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(DEFAULT_SETTINGS["jianying_edit_prompt"]),),
+        )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('migration_v6_jianying_lean_prompt', '1') "
         "ON CONFLICT(key) DO UPDATE SET value = '1'"
     )
 
@@ -315,6 +333,7 @@ def init_db() -> None:
         _migrate_v2_seedance26(conn)
         _migrate_v4_fast_pacing(conn)
         _migrate_v5_auto_jianying_1080p(conn)
+        _migrate_v6_jianying_lean_prompt(conn)
 
 
 def get_settings() -> dict[str, str]:
