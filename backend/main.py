@@ -4,15 +4,17 @@ import asyncio
 import json
 import os
 import subprocess
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from .ai_runner import detect_environment
 from .db import (
+    CACHE_DIR,
     FINAL_OUTPUTS_DIR,
     FIXED_OUTPUTS_DIR,
     RAW_OUTPUTS_DIR,
@@ -96,6 +98,92 @@ async def api_save_settings(payload: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/products")
 async def api_list_products() -> dict[str, Any]:
     return {"products": list_products()}
+
+
+@app.post("/api/products/local")
+async def api_create_local_product(
+    product_name: str = Form(...),
+    ref_script: str = Form(""),
+    run_fission: str = Form("1"),
+    fission_count: int = Form(2),
+    ref_images: list[UploadFile] = File(default=[]),
+    ref_video: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    """Create a local product with uploaded images/video + script without requiring Feishu config."""
+    name = (product_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="请填写产品名称")
+    rec_id = f"local_{uuid.uuid4().hex[:12]}"
+    local_dir = CACHE_DIR / "local_uploads" / rec_id
+    local_dir.mkdir(parents=True, exist_ok=True)
+
+    saved_images: list[dict[str, Any]] = []
+    for idx, img in enumerate(ref_images or [], 1):
+        raw_name = Path(img.filename or f"img_{idx}.png").name
+        dst = local_dir / f"{idx:02d}_{raw_name}"
+        content = await img.read()
+        if not content:
+            continue
+        dst.write_bytes(content)
+        saved_images.append({
+            "filename": raw_name,
+            "local_path": str(dst),
+            "content_type": img.content_type or "image/png",
+            "size": len(content),
+        })
+
+    ref_vid_path, ref_vid_name = "", ""
+    if ref_video and ref_video.filename:
+        vbytes = await ref_video.read()
+        if vbytes:
+            ref_vid_name = Path(ref_video.filename).name
+            vdst = local_dir / ref_vid_name
+            vdst.write_bytes(vbytes)
+            ref_vid_path = str(vdst)
+
+    if not saved_images and not ref_vid_path and not (ref_script or "").strip():
+        raise HTTPException(status_code=400, detail="请至少上传参考图、参考视频或填写脚本之一")
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO products (
+                feishu_record_id, product_name, ref_script, ref_video_path, ref_video_name,
+                ref_images_json, fission_scripts_json, fission_status, fission_message
+            ) VALUES (?, ?, ?, ?, ?, ?, '[]', 'pending', '本地导入已就绪')
+            """,
+            (rec_id, name, (ref_script or "").strip(), ref_vid_path, ref_vid_name, json.dumps(saved_images, ensure_ascii=False)),
+        )
+        pid = int(cur.lastrowid)
+
+    s = get_settings()
+    prod = get_product(pid)
+    if prod and saved_images and s.get("enable_asset_purify", "1") == "1":
+        try:
+            prod = await asyncio.to_thread(clean_product_assets, pid, s, False)
+        except Exception as exc:
+            add_log(f"本地产品「{name}」素材净化跳过：{exc}", level="warning")
+
+    if prod and run_fission == "1" and fission_count > 0 and (prod.get("ref_script") or saved_images or ref_vid_path):
+        try:
+            merged = await asyncio.to_thread(
+                generate_fission_scripts_for_product,
+                prod,
+                need_count=max(1, min(20, int(fission_count))),
+                existing_scripts=[],
+                settings=s,
+            )
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE products SET fission_scripts_json = ?, fission_status = 'done', fission_message = ? WHERE id = ?",
+                    (json.dumps(merged, ensure_ascii=False), f"已生成 {len(merged)} 条裂变脚本", pid),
+                )
+        except Exception as exc:
+            add_log(f"本地产品「{name}」脚本裂变跳过：{exc}", level="warning")
+
+    synced = enqueue_product_scripts(pid, s)
+    add_log(f"已本地新建产品「{name}」（{len(saved_images)} 张图），同步 {synced} 条任务")
+    return {"ok": True, "product": get_product(pid), "tasks_synced": synced}
 
 
 @app.post("/api/feishu/sync-fission")

@@ -21,30 +21,50 @@ def _safe_filename(name: str) -> str:
 
 
 def probe_video_info(video_path: Path, settings: dict[str, str]) -> tuple[float, bool]:
-    """Return (duration_seconds, has_audio) via ffprobe."""
+    """Return (duration_seconds, has_audio) via ffprobe, falling back to ffmpeg -i."""
+    if not video_path.is_file():
+        return 0.0, True
     ffmpeg = discover_ffmpeg(settings.get("ffmpeg_path", "")) or ""
     ffprobe = discover_ffprobe(ffmpeg)
-    if not ffprobe or not video_path.is_file():
-        return 0.0, True
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe, "-v", "error",
-                "-show_entries", "format=duration:stream=codec_type",
-                "-of", "json", str(video_path),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-            check=True,
-        )
-        data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
-        dur = float((data.get("format") or {}).get("duration") or 0.0)
-        streams = data.get("streams") or []
-        has_audio = any(s.get("codec_type") == "audio" for s in streams)
-        return round(dur, 3), has_audio
-    except Exception:
-        return 0.0, True
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if __import__("sys").platform == "win32" else 0
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe, "-v", "error",
+                    "-show_entries", "format=duration:stream=codec_type",
+                    "-of", "json", str(video_path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=True,
+                creationflags=flags,
+            )
+            data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+            dur = float((data.get("format") or {}).get("duration") or 0.0)
+            streams = data.get("streams") or []
+            has_audio = any(s.get("codec_type") == "audio" for s in streams)
+            return round(dur, 3), has_audio
+        except Exception:
+            pass
+    if ffmpeg:
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-hide_banner", "-i", str(video_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=20,
+                creationflags=flags,
+            )
+            info = proc.stderr.decode("utf-8", errors="replace")
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", info)
+            dur = (int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))) if m else 0.0
+            has_audio = "Audio:" in info
+            return round(dur, 3), has_audio
+        except Exception:
+            pass
+    return 0.0, True
 
 
 class SeedanceWorker:

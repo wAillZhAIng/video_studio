@@ -906,6 +906,44 @@ class StoryboardPipelineTests(unittest.TestCase):
         self.assertEqual(by_slot["参考脚本"]["duration"], 15)
         self.assertEqual(by_slot["裂变脚本1"]["duration"], 13)
 
+    def test_local_product_upload_and_ffmpeg_probe_fallback(self):
+        from fastapi.testclient import TestClient
+
+        from backend import jianying_mcp, seedance_worker
+        from backend.main import app
+
+        ffmpeg = ai_runner.discover_ffmpeg()
+        if ffmpeg:
+            vid = self.root / "probe_test.mp4"
+            subprocess.run(
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "color=c=blue:s=360x640:d=2:r=24",
+                 "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(vid)],
+                check=True,
+            )
+            with mock.patch.object(seedance_worker, "discover_ffprobe", return_value=None), \
+                 mock.patch.object(jianying_mcp, "discover_ffprobe", return_value=None):
+                dur, has_a = seedance_worker.probe_video_info(vid, {})
+                w, h = jianying_mcp.probe_video_dimensions(vid, {})
+                self.assertAlmostEqual(dur, 2.0, delta=0.25)
+                self.assertTrue(has_a)
+                self.assertEqual((w, h), (360, 640))
+
+        db.update_settings({"enable_asset_purify": "0", "migration_v3_history_recover": "1"})
+        img_bytes = self._make_png("local_sku.png").read_bytes()
+        with TestClient(app) as client:
+            r = client.post(
+                "/api/products/local",
+                data={"product_name": "免飞书本地测试品", "ref_script": "手持按压展示特写", "run_fission": "0"},
+                files=[("ref_images", ("local_sku.png", img_bytes, "image/png"))],
+            )
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["tasks_synced"], 1)
+            self.assertEqual(body["product"]["product_name"], "免飞书本地测试品")
+
     def test_fastapi_smoke(self):
         from fastapi.testclient import TestClient
 

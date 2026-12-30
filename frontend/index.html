@@ -113,6 +113,9 @@
     .status-pill.paused { color: var(--warn); border-color: rgba(251,191,36,0.4); }
     .x-btn { border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 4px; }
     .x-btn:hover { color: var(--danger); }
+    .modal-bg { position: fixed; inset: 0; background: rgba(6,10,16,0.72); display: none; place-items: center; z-index: 90; padding: 18px; backdrop-filter: blur(4px); }
+    .modal-bg.open { display: grid; }
+    .modal-card { width: 100%; max-width: 560px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px; max-height: 90vh; overflow-y: auto; }
   </style>
 </head>
 <body>
@@ -134,10 +137,13 @@
   <section id="view-fission" class="view active">
     <aside class="sidebar">
       <div class="pane-head">
-        <strong style="font-size:13px;">飞书产品</strong>
-        <span class="badge b-ok" id="prod-count">0 个</span>
+        <strong style="font-size:13px;">产品列表</strong>
+        <div class="row-l">
+          <span class="badge b-ok" id="prod-count">0 个</span>
+          <button class="btn btn-sm" onclick="openLocalProdModal()">＋ 本地新建</button>
+        </div>
       </div>
-      <div id="prod-list" class="scroll"><div class="empty">请先到「④ 系统设置」填写飞书和视频 API，然后点右侧「同步飞书并生成脚本」。</div></div>
+      <div id="prod-list" class="scroll"><div class="empty">点上方「＋ 本地新建」直接上传图片/视频和脚本，或到「④ 系统设置」配置飞书后点右侧「同步飞书」。</div></div>
     </aside>
     <main class="main">
       <div class="card">
@@ -306,6 +312,51 @@
     </main>
   </section>
 
+  <!-- 本地免飞书新建产品弹窗 -->
+  <div id="local-prod-modal" class="modal-bg" onclick="if(event.target===this)closeLocalProdModal()">
+    <div class="modal-card">
+      <div class="row">
+        <strong>＋ 本地新建产品（无需配置飞书）</strong>
+        <button class="x-btn" onclick="closeLocalProdModal()">✕</button>
+      </div>
+      <div class="field"><label>产品名称 *</label><input id="lp-name" placeholder="例如：粉色磁吸解压捏捏板" /></div>
+      <div class="field"><label>上传产品参考图（可多选，支持白底图/手持图/细节图）</label><input id="lp-images" type="file" accept="image/*" multiple /></div>
+      <div class="field"><label>上传参考视频（可选，用于动作节奏参考）</label><input id="lp-video" type="file" accept="video/mp4,video/*" /></div>
+      <div class="field"><label>原始参考脚本 / 产品卖点描述</label><textarea id="lp-script" rows="6" placeholder="粘贴完整参考脚本，或简述想要展示的画面与卖点…"></textarea></div>
+      <div class="form-grid">
+        <div class="field"><label>同时 AI 裂变新脚本</label><select id="lp-fission"><option value="1">是（自动裂变差异化脚本并入队）</option><option value="0">否（仅用上面的脚本直接入队）</option></select></div>
+        <div class="field"><label>裂变数量</label><input id="lp-count" type="number" min="1" max="20" value="2" /></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn" onclick="closeLocalProdModal()">取消</button>
+        <button id="lp-submit-btn" class="btn btn-primary" onclick="submitLocalProduct()">创建并加入队列</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 首次启动快速上手向导 -->
+  <div id="onboarding-modal" class="modal-bg">
+    <div class="modal-card">
+      <div class="row">
+        <strong>👋 欢迎使用 Seedance 全自动视频工坊</strong>
+        <button class="x-btn" onclick="dismissOnboarding()">✕</button>
+      </div>
+      <div id="onb-env-list" class="row-l"></div>
+      <div class="muted" style="line-height:1.7;">
+        • <b>无需配置飞书</b>：在左侧点「<b>＋ 本地新建</b>」即可直接传图、传参考视频、写脚本生成。<br>
+        • <b>本地环境</b>：确保本机已安装并登录 <code>agy</code>（终端执行 <code>agy login</code>）与 <b>剪映专业版</b>（若需自动增强 1080P）。
+      </div>
+      <div class="field">
+        <label>NBlol 视频 API Key（必填 · 用于调用 Seedance 2.6 等视频模型）<a href="https://nblol.cc/keys" target="_blank" rel="noopener noreferrer" style="color:var(--accent);margin-left:8px;">去 nblol.cc 10 秒获取 →</a></label>
+        <input id="onb-api-key" type="password" placeholder="粘贴 sk- 开头的 NBlol API Key" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn" onclick="dismissOnboarding()">稍后再填</button>
+        <button class="btn btn-primary" onclick="saveOnboardingKey()">保存密钥并开始使用</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -385,8 +436,66 @@
         ['Antigravity (agy)', env.antigravity?.available],
         ['Codex CLI', env.codex?.available],
         ['FFmpeg', env.ffmpeg?.available],
+        ['剪映 MCP (Node)', env.npx?.available],
         ['云端 API', env.cloud_api?.available],
-      ].map(([name, ok]) => `<span class="badge ${ok ? 'b-ok' : 'b-muted'}">${name}: ${ok ? '就绪' : '未配置'}</span>`).join('');
+      ].map(([name, ok]) => `<span class="badge ${ok ? 'b-ok' : 'b-muted'}">${name}: ${ok ? '就绪' : '未就绪'}</span>`).join('');
+      maybeShowOnboarding(env);
+    }
+    let onboardingChecked = false;
+    function maybeShowOnboarding(env) {
+      if (onboardingChecked) return;
+      onboardingChecked = true;
+      if ((settings.nblol_api_key || '').trim()) return;
+      try { if (sessionStorage.getItem('svf_onb_dismissed') === '1') return; } catch {}
+      document.getElementById('onb-env-list').innerHTML = [
+        ['agy CLI', env.antigravity?.available],
+        ['FFmpeg', env.ffmpeg?.available],
+        ['Node (剪映MCP)', env.npx?.available],
+      ].map(([name, ok]) => `<span class="badge ${ok ? 'b-ok' : 'b-warn'}">${name}: ${ok ? '已就绪' : '未检测到'}</span>`).join('');
+      document.getElementById('onboarding-modal').classList.add('open');
+    }
+    function dismissOnboarding() {
+      try { sessionStorage.setItem('svf_onb_dismissed', '1'); } catch {}
+      document.getElementById('onboarding-modal').classList.remove('open');
+    }
+    async function saveOnboardingKey() {
+      const key = (document.getElementById('onb-api-key').value || '').trim();
+      if (!key) { toast('请先粘贴 sk- 开头的 NBlol API Key'); return; }
+      const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ nblol_api_key: key }) });
+      if (r.ok) {
+        document.getElementById('onboarding-modal').classList.remove('open');
+        toast('NBlol API Key 已保存！现在可以点「＋ 本地新建」或配置飞书开始生成');
+        loadSettings();
+      }
+    }
+    function openLocalProdModal() { document.getElementById('local-prod-modal').classList.add('open'); }
+    function closeLocalProdModal() { document.getElementById('local-prod-modal').classList.remove('open'); }
+    async function submitLocalProduct() {
+      const name = (document.getElementById('lp-name').value || '').trim();
+      if (!name) { toast('请填写产品名称'); return; }
+      const btn = document.getElementById('lp-submit-btn');
+      btn.disabled = true; btn.textContent = '正在处理素材与脚本…';
+      try {
+        const fd = new FormData();
+        fd.append('product_name', name);
+        fd.append('ref_script', document.getElementById('lp-script').value || '');
+        fd.append('run_fission', document.getElementById('lp-fission').value);
+        fd.append('fission_count', document.getElementById('lp-count').value || '2');
+        for (const f of document.getElementById('lp-images').files) fd.append('ref_images', f);
+        const vf = document.getElementById('lp-video').files[0];
+        if (vf) fd.append('ref_video', vf);
+        const r = await fetch('/api/products/local', { method: 'POST', body: fd });
+        const d = await r.json();
+        if (!r.ok) { toast('创建失败：' + (d.detail || '')); return; }
+        closeLocalProdModal();
+        document.getElementById('lp-name').value = '';
+        document.getElementById('lp-script').value = '';
+        document.getElementById('lp-images').value = '';
+        document.getElementById('lp-video').value = '';
+        selectedProdId = d.product?.id || selectedProdId;
+        toast(`已创建「${name}」并同步 ${d.tasks_synced || 0} 条任务到队列`);
+        await loadAll();
+      } finally { btn.disabled = false; btn.textContent = '创建并加入队列'; }
     }
     async function saveSettings() {
       const payload = {};

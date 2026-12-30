@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -12,6 +14,7 @@ from typing import Any, Callable
 
 from .ai_runner import discover_ffmpeg, discover_ffprobe
 from .db import (
+    BASE_DIR,
     FINAL_OUTPUTS_DIR,
     add_log,
     get_conn,
@@ -33,42 +36,66 @@ def _safe_filename(name: str) -> str:
 
 
 def probe_video_dimensions(video_path: Path, settings: dict[str, str] | None = None) -> tuple[int, int]:
-    """Return (width, height) of the primary video stream via ffprobe."""
+    """Return (width, height) of the primary video stream via ffprobe, falling back to ffmpeg -i."""
     if not video_path.is_file():
         return 0, 0
     s = settings or get_settings()
     ffmpeg = discover_ffmpeg(s.get("ffmpeg_path", "")) or ""
     ffprobe = discover_ffprobe(ffmpeg)
-    if not ffprobe:
-        return 0, 0
-    try:
-        proc = subprocess.run(
-            [
-                ffprobe, "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=width,height",
-                "-of", "json", str(video_path),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-            check=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0,
-        )
-        data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
-        streams = data.get("streams") or []
-        if not streams:
-            return 0, 0
-        return int(streams[0].get("width") or 0), int(streams[0].get("height") or 0)
-    except Exception:
-        return 0, 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height",
+                    "-of", "json", str(video_path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=True,
+                creationflags=flags,
+            )
+            data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+            streams = data.get("streams") or []
+            if streams:
+                return int(streams[0].get("width") or 0), int(streams[0].get("height") or 0)
+        except Exception:
+            pass
+    if ffmpeg:
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-hide_banner", "-i", str(video_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=20,
+                creationflags=flags,
+            )
+            info = proc.stderr.decode("utf-8", errors="replace")
+            m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})\b", info)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+        except Exception:
+            pass
+    return 0, 0
 
 
 def _spawn_jianying_mcp() -> subprocess.Popen[str]:
+    env = os.environ.copy()
+    rt_node = BASE_DIR / ".runtime" / "node"
+    npx_bin = shutil.which("npx")
+    if not npx_bin and rt_node.is_dir():
+        cand = rt_node / ("npx.cmd" if sys.platform == "win32" else "bin/npx")
+        if cand.is_file():
+            npx_bin = str(cand)
+            env["PATH"] = f"{rt_node}{os.pathsep}{rt_node / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    npx_cmd = npx_bin or "npx"
     if sys.platform == "win32":
-        cmd = ["cmd.exe", "/d", "/c", "npx", "-y", "--registry=https://registry.npmjs.org/", "@capcut/jianying-mcp@latest"]
+        cmd = ["cmd.exe", "/d", "/c", npx_cmd, "-y", "--registry=https://registry.npmjs.org/", "@capcut/jianying-mcp@latest"]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     else:
-        cmd = ["npx", "-y", "--registry=https://registry.npmjs.org/", "@capcut/jianying-mcp@latest"]
+        cmd = [npx_cmd, "-y", "--registry=https://registry.npmjs.org/", "@capcut/jianying-mcp@latest"]
         flags = 0
     return subprocess.Popen(
         cmd,
@@ -78,6 +105,7 @@ def _spawn_jianying_mcp() -> subprocess.Popen[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=env,
         creationflags=flags,
     )
 

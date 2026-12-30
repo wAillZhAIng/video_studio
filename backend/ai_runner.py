@@ -44,6 +44,14 @@ def discover_ffmpeg(custom_path: str = "") -> str | None:
     found = shutil.which("ffmpeg")
     if found:
         return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).is_file():
+            return bundled
+    except Exception:
+        pass
     candidates = [
         Path(r"D:\video-studio\node_modules\ffmpeg-static\ffmpeg.exe"),
         Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
@@ -115,15 +123,20 @@ def discover_codex(custom_path: str = "") -> str | None:
 
 
 def detect_environment(settings: dict[str, str]) -> dict[str, Any]:
+    from .db import BASE_DIR
+
     agy = discover_antigravity(settings.get("antigravity_path", ""))
     codex = discover_codex(settings.get("codex_path", ""))
     ffmpeg = discover_ffmpeg(settings.get("ffmpeg_path", ""))
     ffprobe = discover_ffprobe(ffmpeg or "")
+    rt_npx = BASE_DIR / ".runtime" / "node" / ("npx.cmd" if sys.platform == "win32" else "bin/npx")
+    npx_path = shutil.which("npx") or (str(rt_npx) if rt_npx.is_file() else "")
     return {
         "antigravity": {"available": bool(agy), "path": agy or ""},
         "codex": {"available": bool(codex), "path": codex or ""},
         "ffmpeg": {"available": bool(ffmpeg), "path": ffmpeg or ""},
         "ffprobe": {"available": bool(ffprobe), "path": ffprobe or ""},
+        "npx": {"available": bool(npx_path), "path": npx_path},
         "cloud_api": {"available": bool(settings.get("cloud_api_key", "").strip())},
     }
 
